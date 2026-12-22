@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
@@ -24,11 +25,22 @@ class DiagnosticWorker(
                 Python.start(AndroidPlatform(applicationContext))
             }
             val dbDir = File(applicationContext.filesDir, "sqlite").absolutePath
-            Python.getInstance().getModule("ti_engine").callAttr("initialize_and_diagnose", dbDir)
+            val jobId = inputData.getString(KEY_JOB_ID) ?: "job-lightweight-check"
+            val kind = inputData.getString(KEY_KIND) ?: "lightweight_check"
+            val pair = inputData.getString(KEY_PAIR) ?: "BTC/USDT"
+            Python.getInstance()
+                .getModule("ti_engine")
+                .callAttr("run_scheduled_job", dbDir, jobId, kind, pair, "workmanager")
             Result.success()
         } catch (_: Exception) {
             Result.retry()
         }
+    }
+
+    companion object {
+        const val KEY_JOB_ID = "job_id"
+        const val KEY_KIND = "kind"
+        const val KEY_PAIR = "pair"
     }
 }
 
@@ -46,6 +58,13 @@ object TradingWorkScheduler {
 
         val lightRequest = PeriodicWorkRequestBuilder<DiagnosticWorker>(15, TimeUnit.MINUTES)
             .setConstraints(lightConstraints)
+            .setInputData(
+                workDataOf(
+                    DiagnosticWorker.KEY_JOB_ID to "job-lightweight-check",
+                    DiagnosticWorker.KEY_KIND to "lightweight_check",
+                    DiagnosticWorker.KEY_PAIR to "BTC/USDT",
+                )
+            )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
             .build()
 
@@ -62,6 +81,13 @@ object TradingWorkScheduler {
 
         val fullRequest = PeriodicWorkRequestBuilder<DiagnosticWorker>(60, TimeUnit.MINUTES)
             .setConstraints(fullConstraints)
+            .setInputData(
+                workDataOf(
+                    DiagnosticWorker.KEY_JOB_ID to "job-full-analysis",
+                    DiagnosticWorker.KEY_KIND to "full_analysis",
+                    DiagnosticWorker.KEY_PAIR to "BTC/USDT",
+                )
+            )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
             .build()
 

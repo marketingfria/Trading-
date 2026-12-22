@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "app", "src", "main", "python"))
 import ti_engine  # noqa: E402
+import ti_indicators  # noqa: E402
 
 
 class TestTiEnginePython(unittest.TestCase):
@@ -57,6 +58,138 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertEqual(res["execution"], "NOT_AUTHORIZED")
         self.assertFalse(res["canExecuteRealOrders"])
         self.assertEqual(len(res["agents"]), 6)
+
+    def test_full_paper_buy_cycle_and_insufficient_cash_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            acc = json.loads(ti_engine.create_paper_account(tmp, "Test Android", 1000.0))
+            self.assertTrue(acc["hasAccount"])
+            self.assertEqual(acc["availableCash"], 1000.0)
+
+            after_buy = json.loads(ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0))
+            # 500 + 0.50 fee + 0.25 slippage = 500.75 -> remaining 499.25
+            self.assertEqual(after_buy["availableCash"], 499.25)
+            self.assertEqual(after_buy["fillsCount"], 1)
+            self.assertEqual(len(after_buy["openPositions"]), 1)
+            self.assertTrue(after_buy["invariant"]["balanced"])
+            self.assertEqual(after_buy["invariant"]["difference"], 0.0)
+
+            with self.assertRaises(ValueError):
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 600.0, 50000.0)
+            with self.assertRaises(ValueError):
+                ti_engine.execute_paper_buy_cycle(tmp, "DOGE/USDT", 50.0, 0.2)
+
+    def test_indicators_and_closed_candle_filtering(self):
+        interval_ms = 900_000
+        start = 1_700_000_000_000
+        candles = []
+        price = 40000.0
+        for i in range(60):
+            price += 35.0
+            candles.append(
+                {
+                    "openTime": start + i * interval_ms,
+                    "closeTime": start + (i + 1) * interval_ms - 1,
+                    "open": price - 20,
+                    "high": price + 25,
+                    "low": price - 30,
+                    "close": price,
+                    "volume": 100.0,
+                }
+            )
+        # Append one unclosed bar that MUST be discarded
+        candles.append(
+            {
+                "openTime": start + 60 * interval_ms,
+                "closeTime": start + 61 * interval_ms - 1,
+                "open": price,
+                "high": price + 10,
+                "low": price - 10,
+                "close": price + 5,
+                "volume": 10.0,
+            }
+        )
+        now_ms = start + 60 * interval_ms + 5000
+        filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms)
+        self.assertEqual(len(filtered["candles"]), 60)
+        self.assertEqual(filtered["discardedOpen"], 1)
+        self.assertTrue(filtered["integrityOk"])
+        self.assertTrue(filtered["freshnessOk"])
+
+        tech = ti_indicators.analyze_technicals(filtered["candles"])
+        self.assertEqual(tech["bias"], "BULLISH")
+        self.assertIsNotNone(tech["indicators"]["ema20"])
+        self.assertIsNotNone(tech["indicators"]["rsi14"])
+        self.assertIsNotNone(tech["indicators"]["macd"])
+        self.assertIsNotNone(tech["indicators"]["bollinger"])
+
+    def test_paper_sell_cycle_partial_and_full_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "Test Venta", 2000.0)
+            # Buy 500 USDT at 50000 => 0.01 BTC, buy costs = 0.75, cash = 1499.25
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0)
+
+            # Partial sell: 0.004 BTC at 55000 => gross 220, exit costs 0.33, net +219.67
+            after_partial = json.loads(
+                ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0, quantity=0.004)
+            )
+            self.assertEqual(after_partial["availableCash"], 1718.92)
+            self.assertEqual(len(after_partial["openPositions"]), 1)
+            self.assertAlmostEqual(after_partial["openPositions"][0]["quantity"], 0.006, places=8)
+            self.assertAlmostEqual(after_partial["realizedPnlTotal"], 19.67, places=4)
+            self.assertTrue(after_partial["invariant"]["balanced"])
+
+            # Over-sell MUST be rejected without mutating DB
+            with self.assertRaises(ValueError):
+                ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0, quantity=0.01)
+
+            # Full close remaining 0.006 BTC at 52000 => gross 312, exit costs 0.468, net +311.532
+            after_close = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 52000.0))
+            self.assertEqual(len(after_close["openPositions"]), 0)
+            self.assertEqual(after_close["closedPositionsCount"], 1)
+            self.assertEqual(after_close["fillsCount"], 3)
+            self.assertAlmostEqual(after_close["availableCash"], 2030.45, places=2)
+            self.assertAlmostEqual(after_close["realizedPnlTotal"], 31.202, places=4)
+            self.assertTrue(after_close["invariant"]["balanced"])
+            self.assertEqual(after_close["invariant"]["difference"], 0.0)
+
+            # Selling again with no open position MUST fail
+            with self.assertRaises(ValueError):
+                ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 52000.0)
+
+    def test_scheduled_job_runner_and_automation_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "Auto PAPER", 1000.0)
+
+            job_res = json.loads(
+                ti_engine.run_scheduled_job(
+                    tmp,
+                    "job-lightweight-check",
+                    "lightweight_check",
+                    "ETH/USDT",
+                    "workmanager",
+                )
+            )
+            self.assertEqual(job_res["status"], "completed")
+            self.assertIn("READY", job_res["summary"])
+            self.assertIn("cuadrada", job_res["summary"])
+
+            auto = json.loads(ti_engine.get_automation_summary(tmp))
+            self.assertEqual(len(auto["jobs"]), 2)
+            self.assertEqual(auto["jobs"][0]["id"], "job-lightweight-check")
+            self.assertEqual(auto["jobs"][0]["lastStatus"], "completed")
+            self.assertEqual(len(auto["recentExecutions"]), 1)
+            self.assertEqual(auto["recentExecutions"][0]["triggerSource"], "workmanager")
+
+            # Verify audit event was written in security.db
+            conn = sqlite3.connect(os.path.join(tmp, "security.db"))
+            audit_count = conn.execute(
+                "SELECT COUNT(*) FROM audit_events WHERE category = 'automation'"
+            ).fetchone()[0]
+            conn.close()
+            self.assertEqual(audit_count, 1)
 
 
 if __name__ == "__main__":

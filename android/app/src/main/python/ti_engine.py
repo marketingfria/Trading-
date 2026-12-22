@@ -17,8 +17,21 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
+import urllib.request
+import uuid
 from datetime import datetime, timezone
 from typing import Any
+
+import ti_indicators
+
+ALLOWED_PAIRS = {
+    "BTC/USDT": "BTCUSDT",
+    "ETH/USDT": "ETHUSDT",
+    "SOL/USDT": "SOLUSDT",
+}
+COMMISSION_RATE = 0.001
+SLIPPAGE_RATE = 0.0005
 
 APP_ID = "com.tradinginteligente.paper"
 APP_VERSION = "1.0.0"
@@ -347,7 +360,7 @@ def run_six_agents_fail_closed(pair: str = "BTC/USDT", market_fresh: bool = Fals
     }
 
 
-def initialize_and_diagnose(base_dir: str) -> str:
+def initialize_and_diagnose(base_dir: str, recover_running: bool = True) -> str:
     """Punto de entrada invocado desde Kotlin (Chaquopy). Devuelve JSON estructurado."""
     os.makedirs(base_dir, exist_ok=True)
     db_reports: list[dict[str, Any]] = []
@@ -364,10 +377,13 @@ def initialize_and_diagnose(base_dir: str) -> str:
 
             if name == "security":
                 now = _now_iso()
-                # Recover interrupted jobs/tasks from prior abrupt close
-                rows = conn.execute(
-                    "SELECT id FROM job_executions WHERE status = 'running'"
-                ).fetchall()
+                # Recover interrupted jobs/tasks from prior abrupt close only when requested
+                if recover_running:
+                    rows = conn.execute(
+                        "SELECT id FROM job_executions WHERE status = 'running'"
+                    ).fetchall()
+                else:
+                    rows = []
                 for (run_id,) in rows:
                     conn.execute(
                         "UPDATE job_executions SET status = 'interrupted', finished_at = ?, summary = ? WHERE id = ?",
@@ -426,3 +442,562 @@ def initialize_and_diagnose(base_dir: str) -> str:
         "requiresRemoteServer": False,
     }
     return json.dumps(result, ensure_ascii=False)
+
+
+def _open_db(base_dir: str, name: str) -> sqlite3.Connection:
+    os.makedirs(base_dir, exist_ok=True)
+    db_path = os.path.join(base_dir, DB_FILES[name])
+    conn = sqlite3.connect(db_path, timeout=3.0)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = DELETE")
+    _apply_migrations(conn, name)
+    return conn
+
+
+def _make_id(prefix: str) -> str:
+    return f"{prefix}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
+
+
+def create_paper_account(base_dir: str, name: str = "Cartera PAPER Principal", initial_balance: float = 10000.0) -> str:
+    if initial_balance <= 0:
+        raise ValueError("El saldo inicial virtual debe ser mayor que cero.")
+    conn = _open_db(base_dir, "paper")
+    try:
+        existing = conn.execute("SELECT id FROM paper_accounts LIMIT 1").fetchone()
+        if existing:
+            return get_paper_summary(base_dir)
+        now = _now_iso()
+        acc_id = _make_id("acc")
+        conn.execute(
+            """INSERT INTO paper_accounts
+               (id, name, base_currency, initial_balance, virtual_deposits, available_cash, created_at, updated_at)
+               VALUES (?, ?, 'USDT', ?, 0, ?, ?, ?)""",
+            (acc_id, name.strip() or "Cartera PAPER Principal", initial_balance, initial_balance, now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_paper_summary(base_dir)
+
+
+def get_paper_summary(base_dir: str) -> str:
+    conn = _open_db(base_dir, "paper")
+    try:
+        row = conn.execute(
+            "SELECT id, name, initial_balance, virtual_deposits, available_cash FROM paper_accounts LIMIT 1"
+        ).fetchone()
+        if not row:
+            return json.dumps({"hasAccount": False, "mode": "PAPER"}, ensure_ascii=False)
+
+        acc_id, name, initial_bal, deposits, cash = row
+        buys = conn.execute(
+            "SELECT COALESCE(SUM(gross_notional), 0) FROM paper_fills WHERE account_id = ? AND side = 'buy'",
+            (acc_id,),
+        ).fetchone()[0]
+        sells = conn.execute(
+            "SELECT COALESCE(SUM(gross_notional), 0) FROM paper_fills WHERE account_id = ? AND side = 'sell'",
+            (acc_id,),
+        ).fetchone()[0]
+        costs = conn.execute(
+            "SELECT COALESCE(SUM(fee + slippage_cost), 0) FROM paper_fills WHERE account_id = ?",
+            (acc_id,),
+        ).fetchone()[0]
+        fills_count = conn.execute(
+            "SELECT COUNT(*) FROM paper_fills WHERE account_id = ?", (acc_id,)
+        ).fetchone()[0]
+        positions = conn.execute(
+            "SELECT pair, quantity, avg_entry_price FROM paper_positions WHERE account_id = ? AND status = 'open'",
+            (acc_id,),
+        ).fetchall()
+        closed_count = conn.execute(
+            "SELECT COUNT(*) FROM paper_positions WHERE account_id = ? AND status = 'closed'",
+            (acc_id,),
+        ).fetchone()[0]
+        realized_pnl_total = conn.execute(
+            "SELECT COALESCE(SUM(realized_pnl), 0) FROM paper_positions WHERE account_id = ?",
+            (acc_id,),
+        ).fetchone()[0]
+
+        eq = validate_paper_equation(initial_bal, deposits, buys, sells, costs, cash)
+        return json.dumps(
+            {
+                "hasAccount": True,
+                "mode": "PAPER",
+                "accountId": acc_id,
+                "name": name,
+                "initialBalance": round(initial_bal, 2),
+                "availableCash": round(cash, 2),
+                "totalCosts": round(costs, 4),
+                "realizedPnlTotal": round(realized_pnl_total, 4),
+                "fillsCount": fills_count,
+                "closedPositionsCount": closed_count,
+                "openPositions": [
+                    {"pair": p[0], "quantity": round(p[1], 8), "avgEntryPrice": round(p[2], 4)}
+                    for p in positions
+                ],
+                "invariant": eq,
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        conn.close()
+
+
+def execute_paper_buy_cycle(base_dir: str, pair: str, notional_usdt: float, ref_price: float) -> str:
+    """Ciclo atómico PAPER: intención → orden → fill → posición → validación contable antes de COMMIT."""
+    if pair not in ALLOWED_PAIRS:
+        raise ValueError("Par no permitido. Usa BTC/USDT, ETH/USDT o SOL/USDT.")
+    if notional_usdt <= 0 or ref_price <= 0:
+        raise ValueError("Monto y precio de referencia deben ser positivos.")
+
+    conn = _open_db(base_dir, "paper")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT id, initial_balance, virtual_deposits, available_cash FROM paper_accounts LIMIT 1"
+        ).fetchone()
+        if not row:
+            conn.execute("ROLLBACK")
+            raise ValueError("Crea primero una cartera PAPER virtual.")
+
+        acc_id, initial_bal, deposits, cash = row
+        gross = float(notional_usdt)
+        fee = gross * COMMISSION_RATE
+        slippage = gross * SLIPPAGE_RATE
+        total_debit = gross + fee + slippage
+
+        if total_debit > cash:
+            conn.execute("ROLLBACK")
+            raise ValueError(f"Efectivo PAPER insuficiente: requiere {total_debit:.2f} USDT y hay {cash:.2f} USDT.")
+
+        qty = gross / float(ref_price)
+        fill_price = float(ref_price) * (1.0 + SLIPPAGE_RATE)
+        now = _now_iso()
+        intent_id = _make_id("int")
+        order_id = _make_id("ord")
+        fill_id = _make_id("fil")
+
+        conn.execute(
+            """INSERT INTO paper_intents (id, account_id, pair, side, requested_notional, reason, status, created_at)
+               VALUES (?, ?, ?, 'buy', ?, 'Simulación PAPER local', 'promoted', ?)""",
+            (intent_id, acc_id, pair, gross, now),
+        )
+        conn.execute(
+            """INSERT INTO paper_orders (id, intent_id, account_id, pair, side, quantity, ref_price, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'buy', ?, ?, 'filled', ?, ?)""",
+            (order_id, intent_id, acc_id, pair, qty, float(ref_price), now, now),
+        )
+        conn.execute(
+            """INSERT INTO paper_fills (id, order_id, account_id, pair, side, quantity, ref_price, fill_price, gross_notional, fee, slippage_cost, executed_at)
+               VALUES (?, ?, ?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?)""",
+            (fill_id, order_id, acc_id, pair, qty, float(ref_price), fill_price, gross, fee, slippage, now),
+        )
+
+        pos = conn.execute(
+            "SELECT id, quantity, avg_entry_price FROM paper_positions WHERE account_id = ? AND pair = ? AND status = 'open'",
+            (acc_id, pair),
+        ).fetchone()
+        if pos:
+            pos_id, old_qty, old_avg = pos
+            new_qty = old_qty + qty
+            new_avg = ((old_qty * old_avg) + (qty * float(ref_price))) / new_qty
+            conn.execute(
+                "UPDATE paper_positions SET quantity = ?, avg_entry_price = ? WHERE id = ?",
+                (new_qty, new_avg, pos_id),
+            )
+        else:
+            conn.execute(
+                """INSERT INTO paper_positions (id, account_id, pair, quantity, avg_entry_price, realized_pnl, status, opened_at)
+                   VALUES (?, ?, ?, ?, ?, 0, 'open', ?)""",
+                (_make_id("pos"), acc_id, pair, qty, float(ref_price), now),
+            )
+
+        new_cash = cash - total_debit
+        conn.execute(
+            "UPDATE paper_accounts SET available_cash = ?, updated_at = ? WHERE id = ?",
+            (new_cash, now, acc_id),
+        )
+
+        buys = conn.execute(
+            "SELECT COALESCE(SUM(gross_notional), 0) FROM paper_fills WHERE account_id = ? AND side = 'buy'",
+            (acc_id,),
+        ).fetchone()[0]
+        sells = conn.execute(
+            "SELECT COALESCE(SUM(gross_notional), 0) FROM paper_fills WHERE account_id = ? AND side = 'sell'",
+            (acc_id,),
+        ).fetchone()[0]
+        costs = conn.execute(
+            "SELECT COALESCE(SUM(fee + slippage_cost), 0) FROM paper_fills WHERE account_id = ?",
+            (acc_id,),
+        ).fetchone()[0]
+        eq = validate_paper_equation(initial_bal, deposits, buys, sells, costs, new_cash)
+        if not eq["balanced"]:
+            conn.execute("ROLLBACK")
+            raise RuntimeError(f"Transacción revertida: ecuación contable descuadrada (dif {eq['difference']}).")
+
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    return get_paper_summary(base_dir)
+
+
+def run_live_market_analysis(pair: str = "BTC/USDT", interval: str = "15m") -> str:
+    """Consulta pública de solo lectura (sin claves privadas). Si falla, emite WAIT sin inventar precios."""
+    if pair not in ALLOWED_PAIRS:
+        return json.dumps({"available": False, "error": "Par no permitido.", "decision": "WAIT"})
+
+    interval_ms_map = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}
+    if interval not in interval_ms_map:
+        return json.dumps({"available": False, "error": "Temporalidad no permitida.", "decision": "WAIT"})
+
+    symbol = ALLOWED_PAIRS[pair]
+    url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit=100"
+    now_ms = int(time.time() * 1000)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "TradingInteligente/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            raw_rows = json.loads(resp.read().decode("utf-8"))
+        candles = [
+            {
+                "openTime": r[0],
+                "open": float(r[1]),
+                "high": float(r[2]),
+                "low": float(r[3]),
+                "close": float(r[4]),
+                "volume": float(r[5]),
+                "closeTime": r[6],
+            }
+            for r in raw_rows
+        ]
+        filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms_map[interval])
+        tech = ti_indicators.analyze_technicals(filtered["candles"])
+        return json.dumps(
+            {
+                "available": True,
+                "pair": pair,
+                "interval": interval,
+                "closedCount": len(filtered["candles"]),
+                "freshnessOk": filtered["freshnessOk"],
+                "integrityOk": filtered["integrityOk"],
+                "gaps": filtered["gaps"],
+                "lastClose": tech["lastClose"],
+                "bias": tech["bias"],
+                "indicators": tech["indicators"],
+                "decision": "WAIT",
+                "execution": "NOT_AUTHORIZED",
+                "reason": "Evaluación técnica completada. Estrategias deshabilitadas hasta superar Holdout.",
+            },
+            ensure_ascii=False,
+        )
+    except Exception as exc:
+        return json.dumps(
+            {
+                "available": False,
+                "pair": pair,
+                "interval": interval,
+                "decision": "WAIT",
+                "execution": "NOT_AUTHORIZED",
+                "error": f"Sin conexión pública ({type(exc).__name__}); no se usan cotizaciones antiguas.",
+            },
+            ensure_ascii=False,
+        )
+
+
+def execute_paper_sell_cycle(
+    base_dir: str,
+    pair: str,
+    ref_price: float,
+    quantity: float | None = None,
+) -> str:
+    """Ciclo atómico de venta/cierre PAPER: intención → orden → fill → cierre/reducción → validación contable."""
+    if pair not in ALLOWED_PAIRS:
+        raise ValueError("Par no permitido. Usa BTC/USDT, ETH/USDT o SOL/USDT.")
+    if ref_price <= 0:
+        raise ValueError("El precio de referencia debe ser positivo.")
+    if quantity is not None and quantity <= 0:
+        raise ValueError("La cantidad a vender debe ser positiva.")
+
+    conn = _open_db(base_dir, "paper")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        acc = conn.execute(
+            "SELECT id, initial_balance, virtual_deposits, available_cash FROM paper_accounts LIMIT 1"
+        ).fetchone()
+        if not acc:
+            conn.execute("ROLLBACK")
+            raise ValueError("Crea primero una cartera PAPER virtual.")
+
+        acc_id, initial_bal, deposits, cash = acc
+        pos = conn.execute(
+            "SELECT id, quantity, avg_entry_price, realized_pnl FROM paper_positions WHERE account_id = ? AND pair = ? AND status = 'open'",
+            (acc_id, pair),
+        ).fetchone()
+        if not pos:
+            conn.execute("ROLLBACK")
+            raise ValueError(f"No hay posición abierta en {pair} para cerrar.")
+
+        pos_id, open_qty, avg_entry, prior_realized = pos
+        sell_qty = open_qty if quantity is None else float(quantity)
+        if sell_qty > open_qty + 1e-12:
+            conn.execute("ROLLBACK")
+            raise ValueError(f"Cantidad insuficiente en {pair}: abierta {open_qty:.8f}, solicitada {sell_qty:.8f}.")
+        if sell_qty >= open_qty - 1e-12:
+            sell_qty = open_qty
+
+        gross = sell_qty * float(ref_price)
+        fee = gross * COMMISSION_RATE
+        slippage = gross * SLIPPAGE_RATE
+        net_credit = gross - fee - slippage
+        fill_price = float(ref_price) * (1.0 - SLIPPAGE_RATE)
+        leg_realized_pnl = (float(ref_price) - avg_entry) * sell_qty - fee - slippage
+        now = _now_iso()
+
+        intent_id = _make_id("int")
+        order_id = _make_id("ord")
+        fill_id = _make_id("fil")
+
+        conn.execute(
+            """INSERT INTO paper_intents (id, account_id, pair, side, requested_notional, reason, status, created_at)
+               VALUES (?, ?, ?, 'sell', ?, 'Cierre PAPER local', 'promoted', ?)""",
+            (intent_id, acc_id, pair, gross, now),
+        )
+        conn.execute(
+            """INSERT INTO paper_orders (id, intent_id, account_id, pair, side, quantity, ref_price, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'sell', ?, ?, 'filled', ?, ?)""",
+            (order_id, intent_id, acc_id, pair, sell_qty, float(ref_price), now, now),
+        )
+        conn.execute(
+            """INSERT INTO paper_fills (id, order_id, account_id, pair, side, quantity, ref_price, fill_price, gross_notional, fee, slippage_cost, executed_at)
+               VALUES (?, ?, ?, ?, 'sell', ?, ?, ?, ?, ?, ?, ?)""",
+            (fill_id, order_id, acc_id, pair, sell_qty, float(ref_price), fill_price, gross, fee, slippage, now),
+        )
+
+        remaining_qty = open_qty - sell_qty
+        if remaining_qty <= 1e-12:
+            conn.execute(
+                """UPDATE paper_positions
+                   SET quantity = 0, realized_pnl = ?, status = 'closed', closed_at = ?
+                   WHERE id = ?""",
+                (prior_realized + leg_realized_pnl, now, pos_id),
+            )
+        else:
+            conn.execute(
+                """UPDATE paper_positions
+                   SET quantity = ?, realized_pnl = ?
+                   WHERE id = ?""",
+                (remaining_qty, prior_realized + leg_realized_pnl, pos_id),
+            )
+
+        new_cash = cash + net_credit
+        conn.execute(
+            "UPDATE paper_accounts SET available_cash = ?, updated_at = ? WHERE id = ?",
+            (new_cash, now, acc_id),
+        )
+
+        buys = conn.execute(
+            "SELECT COALESCE(SUM(gross_notional), 0) FROM paper_fills WHERE account_id = ? AND side = 'buy'",
+            (acc_id,),
+        ).fetchone()[0]
+        sells = conn.execute(
+            "SELECT COALESCE(SUM(gross_notional), 0) FROM paper_fills WHERE account_id = ? AND side = 'sell'",
+            (acc_id,),
+        ).fetchone()[0]
+        costs = conn.execute(
+            "SELECT COALESCE(SUM(fee + slippage_cost), 0) FROM paper_fills WHERE account_id = ?",
+            (acc_id,),
+        ).fetchone()[0]
+        eq = validate_paper_equation(initial_bal, deposits, buys, sells, costs, new_cash)
+        if not eq["balanced"]:
+            conn.execute("ROLLBACK")
+            raise RuntimeError(f"Transacción revertida: ecuación contable descuadrada (dif {eq['difference']}).")
+
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    return get_paper_summary(base_dir)
+
+
+def _ensure_default_jobs(conn: sqlite3.Connection, now: str) -> None:
+    conn.execute(
+        """INSERT OR IGNORE INTO scheduled_jobs
+           (id, kind, label, pair, interval_minutes, enabled, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?)""",
+        ("job-lightweight-check", "lightweight_check", "Comprobación ligera", "BTC/USDT", 15, now),
+    )
+    conn.execute(
+        """INSERT OR IGNORE INTO scheduled_jobs
+           (id, kind, label, pair, interval_minutes, enabled, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?)""",
+        ("job-full-analysis", "full_analysis", "Análisis completo", "BTC/USDT", 60, now),
+    )
+
+
+def run_scheduled_job(
+    base_dir: str,
+    job_id: str,
+    kind: str,
+    pair: str = "BTC/USDT",
+    trigger_source: str = "workmanager",
+) -> str:
+    """Ejecuta una tarea programada (ligera o completa) y registra su resultado real en security.db."""
+    if kind not in ("lightweight_check", "full_analysis"):
+        raise ValueError("Tipo de tarea no válido.")
+    safe_pair = pair if pair in ALLOWED_PAIRS else "BTC/USDT"
+    started_at = _now_iso()
+    exec_id = _make_id("exe")
+
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        _ensure_default_jobs(sec_conn, started_at)
+        sec_conn.execute(
+            """INSERT OR IGNORE INTO scheduled_jobs
+               (id, kind, label, pair, interval_minutes, enabled, updated_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?)""",
+            (
+                job_id,
+                kind,
+                "Comprobación ligera" if kind == "lightweight_check" else "Análisis completo",
+                safe_pair,
+                15 if kind == "lightweight_check" else 60,
+                started_at,
+            ),
+        )
+        sec_conn.execute(
+            """INSERT INTO job_executions (id, job_id, kind, trigger_source, status, started_at, summary)
+               VALUES (?, ?, ?, ?, 'running', ?, 'En ejecución...')""",
+            (exec_id, job_id, kind, trigger_source, started_at),
+        )
+        sec_conn.commit()
+    finally:
+        sec_conn.close()
+
+    status = "completed"
+    summary = ""
+    try:
+        if kind == "lightweight_check":
+            diag = json.loads(initialize_and_diagnose(base_dir, recover_running=False))
+            paper_sum = json.loads(get_paper_summary(base_dir))
+            eq_label = (
+                "cuadrada"
+                if (not paper_sum.get("hasAccount") or paper_sum["invariant"]["balanced"])
+                else "DESCUADRADA"
+            )
+            summary = f"SQLite×3 {diag['state']} · Cartera {eq_label} · WAIT."
+            if diag["state"] == "ERROR":
+                status = "failed"
+        else:
+            analysis = json.loads(run_live_market_analysis(safe_pair, "15m"))
+            if analysis.get("available"):
+                summary = f"{safe_pair} {analysis['lastClose']} USDT · Sesgo {analysis['bias']} · WAIT."
+            else:
+                status = "skipped"
+                summary = f"Sin red pública para {safe_pair}; WAIT sin caché antiguo."
+    except Exception as exc:
+        status = "failed"
+        summary = f"Error ejecutando tarea: {type(exc).__name__}"
+
+    finished_at = _now_iso()
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        sec_conn.execute(
+            """UPDATE job_executions
+               SET status = ?, finished_at = ?, summary = ?
+               WHERE id = ?""",
+            (status, finished_at, summary, exec_id),
+        )
+        sec_conn.execute(
+            """UPDATE scheduled_jobs
+               SET last_run_at = ?, last_status = ?, last_summary = ?, updated_at = ?
+               WHERE id = ?""",
+            (finished_at, status, summary, finished_at, job_id),
+        )
+        sec_conn.execute(
+            """INSERT INTO audit_events (id, timestamp, category, severity, message, detail)
+               VALUES (?, ?, 'automation', ?, ?, ?)""",
+            (
+                _make_id("aud"),
+                finished_at,
+                "warning" if status in ("failed", "skipped") else "info",
+                f"Tarea {kind} ({trigger_source}): {status}",
+                summary,
+            ),
+        )
+        sec_conn.commit()
+    finally:
+        sec_conn.close()
+
+    return json.dumps(
+        {
+            "executionId": exec_id,
+            "jobId": job_id,
+            "kind": kind,
+            "pair": safe_pair,
+            "triggerSource": trigger_source,
+            "status": status,
+            "summary": summary,
+            "finishedAt": finished_at,
+        },
+        ensure_ascii=False,
+    )
+
+
+def get_automation_summary(base_dir: str) -> str:
+    """Devuelve el estado persistido de tareas programadas y las últimas ejecuciones."""
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        _ensure_default_jobs(sec_conn, _now_iso())
+        sec_conn.commit()
+        jobs = sec_conn.execute(
+            """SELECT id, kind, label, pair, interval_minutes, enabled, last_run_at, last_status, last_summary
+               FROM scheduled_jobs ORDER BY interval_minutes ASC"""
+        ).fetchall()
+        recent = sec_conn.execute(
+            """SELECT job_id, kind, trigger_source, status, started_at, summary
+               FROM job_executions ORDER BY started_at DESC LIMIT 5"""
+        ).fetchall()
+        return json.dumps(
+            {
+                "jobs": [
+                    {
+                        "id": j[0],
+                        "kind": j[1],
+                        "label": j[2],
+                        "pair": j[3],
+                        "intervalMinutes": j[4],
+                        "enabled": bool(j[5]),
+                        "lastRunAt": j[6],
+                        "lastStatus": j[7],
+                        "lastSummary": j[8],
+                    }
+                    for j in jobs
+                ],
+                "recentExecutions": [
+                    {
+                        "jobId": r[0],
+                        "kind": r[1],
+                        "triggerSource": r[2],
+                        "status": r[3],
+                        "startedAt": r[4],
+                        "summary": r[5],
+                    }
+                    for r in recent
+                ],
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        sec_conn.close()

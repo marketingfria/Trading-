@@ -19,6 +19,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stateText: TextView
     private lateinit var detailsText: TextView
     private lateinit var agentsText: TextView
+    private lateinit var paperText: TextView
+    private lateinit var automationText: TextView
+    private lateinit var marketBtn: Button
+    private lateinit var buyPaperBtn: Button
+    private lateinit var sellPaperBtn: Button
+
+    private val allowedPairs = listOf("BTC/USDT", "ETH/USDT", "SOL/USDT")
+    private val pairButtons = mutableMapOf<String, Button>()
+    private val lastLivePrices = mutableMapOf<String, Double>()
+    private var selectedPair: String = "BTC/USDT"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,7 +52,7 @@ class MainActivity : AppCompatActivity() {
             text = "v1.0.0 · Kotlin · Chaquopy Python 3.11 · SQLite ×3 · PAPER"
             textSize = 12f
             setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, 6, 0, 28)
+            setPadding(0, 6, 0, 20)
         }
 
         stateText = TextView(this).apply {
@@ -55,7 +65,7 @@ class MainActivity : AppCompatActivity() {
 
         detailsText = TextView(this).apply {
             text = "Inicializando bases SQLite locales (paper, evidence, security)..."
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#334155"))
             setLineSpacing(6f, 1.0f)
@@ -69,34 +79,117 @@ class MainActivity : AppCompatActivity() {
             setLineSpacing(6f, 1.0f)
         }
 
-        val runBtn = Button(this).apply {
-            text = "Ejecutar diagnóstico SQLite y 6 agentes"
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0F172A"))
-                cornerRadius = 14f
-            }
-            setOnClickListener { runLocalEngine() }
+        paperText = TextView(this).apply {
+            text = "CARTERA PAPER · Sin cuenta creada"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+            setLineSpacing(6f, 1.0f)
         }
+
+        automationText = TextView(this).apply {
+            text = "AUTOMATIZACIÓN · WorkManager inicializando..."
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+            setLineSpacing(6f, 1.0f)
+        }
+
+        val pairRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        allowedPairs.forEachIndexed { idx, pair ->
+            val btn = Button(this).apply {
+                text = pair
+                isAllCaps = false
+                textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (idx < allowedPairs.lastIndex) rightMargin = 8
+                }
+                setOnClickListener { selectPair(pair) }
+            }
+            pairButtons[pair] = btn
+            pairRow.addView(btn)
+        }
+
+        val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
+        marketBtn = makeButton("Analizar $selectedPair (velas cerradas)", "#1D4ED8") { runLiveAnalysis() }
+        val createPaperBtn = makeButton("Crear cartera PAPER (10.000 USDT)", "#059669") { createVirtualAccount() }
+        buyPaperBtn = makeButton("Simular compra 500 USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
+        sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
+        val lightJobBtn = makeButton("Ejecutar comprobación ligera (WorkManager)", "#475569") { runLightweightCheck() }
 
         root.addView(title)
         root.addView(subtitle)
         root.addView(makeCard(listOf(stateText, detailsText)))
-        root.addView(makeSpacer(20))
+        root.addView(makeSpacer(14))
+        root.addView(pairRow)
+        root.addView(makeSpacer(14))
         root.addView(makeCard(listOf(agentsText)))
-        root.addView(makeSpacer(24))
-        root.addView(runBtn)
+        root.addView(makeSpacer(14))
+        root.addView(makeCard(listOf(paperText)))
+        root.addView(makeSpacer(14))
+        root.addView(makeCard(listOf(automationText)))
+        root.addView(makeSpacer(18))
+        root.addView(diagBtn)
+        root.addView(makeSpacer(10))
+        root.addView(marketBtn)
+        root.addView(makeSpacer(10))
+        root.addView(createPaperBtn)
+        root.addView(makeSpacer(10))
+        root.addView(buyPaperBtn)
+        root.addView(makeSpacer(10))
+        root.addView(sellPaperBtn)
+        root.addView(makeSpacer(10))
+        root.addView(lightJobBtn)
 
         val scroll = ScrollView(this).apply { addView(root) }
         setContentView(scroll)
 
+        refreshPairButtons()
         runLocalEngine()
+    }
+
+    private fun selectPair(pair: String) {
+        selectedPair = pair
+        refreshPairButtons()
+        marketBtn.text = "Analizar $selectedPair (velas cerradas)"
+        buyPaperBtn.text = "Simular compra 500 USDT ($selectedPair)"
+        sellPaperBtn.text = "Simular venta total ($selectedPair)"
+    }
+
+    private fun refreshPairButtons() {
+        pairButtons.forEach { (pair, btn) ->
+            val active = pair == selectedPair
+            btn.setTextColor(if (active) Color.WHITE else Color.parseColor("#334155"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) "#0F172A" else "#E2E8F0"))
+                cornerRadius = 12f
+            }
+        }
+    }
+
+    private fun makeButton(label: String, colorHex: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(colorHex))
+                cornerRadius = 14f
+            }
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun makeCard(views: List<TextView>): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 28, 32, 28)
+            setPadding(32, 24, 32, 24)
             background = GradientDrawable().apply {
                 setColor(Color.WHITE)
                 cornerRadius = 16f
@@ -110,54 +203,217 @@ class MainActivity : AppCompatActivity() {
         return TextView(this).apply { height = heightPx }
     }
 
-    private fun runLocalEngine() {
-        try {
-            if (!Python.isStarted()) {
-                Python.start(AndroidPlatform(this))
-            }
-            val dbDir = File(filesDir, "sqlite").absolutePath
-            val rawJson = Python.getInstance()
-                .getModule("ti_engine")
-                .callAttr("initialize_and_diagnose", dbDir)
-                .toString()
-
-            val report = JSONObject(rawJson)
-            val state = report.optString("state", "UNKNOWN")
-            val recovered = report.optInt("interruptedRecovered", 0)
-            val dbs = report.getJSONArray("databases")
-
-            stateText.text = "ESTADO: $state · MODO: PAPER"
-            stateText.setTextColor(
-                Color.parseColor(
-                    if (state == "READY") "#059669" else if (state == "DEGRADED") "#D97706" else "#DC2626"
-                )
-            )
-
-            val dbLines = StringBuilder()
-            for (i in 0 until dbs.length()) {
-                val db = dbs.getJSONObject(i)
-                val okLabel = if (db.optBoolean("integrityOk") && db.optBoolean("foreignKeysOk")) "OK" else "ERROR"
-                dbLines.append("${db.optString("fileName")} · v${db.optInt("schemaVersion")} · $okLabel\n")
-            }
-            dbLines.append("Tareas interrumpidas recuperadas: $recovered\n")
-            dbLines.append("WorkManager: 15 min (ligera) · 60 min (completa)")
-            detailsText.text = dbLines.toString().trim()
-
-            val sup = report.getJSONObject("supervisor")
-            val agents = sup.getJSONArray("agents")
-            val agLines = StringBuilder()
-            agLines.append("COORDINADOR — 6 AGENTES LOCALES\n")
-            agLines.append("DECISIÓN: ${sup.optString("decision")} (${sup.optString("execution")})\n")
-            agLines.append("EJECUCIÓN REAL: BLOQUEADA\n\n")
-            for (i in 0 until agents.length()) {
-                val a = agents.getJSONObject(i)
-                agLines.append("• ${a.optString("id")}: ${a.optString("detail")}\n")
-            }
-            agentsText.text = agLines.toString().trim()
-        } catch (err: Exception) {
-            stateText.text = "ESTADO: ERROR"
-            stateText.setTextColor(Color.parseColor("#DC2626"))
-            detailsText.text = err.message ?: "No se pudo iniciar el motor Python 3.11."
+    private fun ensurePython(): Python {
+        if (!Python.isStarted()) {
+            Python.start(AndroidPlatform(this))
         }
+        return Python.getInstance()
+    }
+
+    private fun dbDirPath(): String = File(filesDir, "sqlite").absolutePath
+
+    private fun runLocalEngine() {
+        Thread {
+            try {
+                val py = ensurePython()
+                val mod = py.getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val report = JSONObject(mod.callAttr("initialize_and_diagnose", dbDir).toString())
+                val paper = JSONObject(mod.callAttr("get_paper_summary", dbDir).toString())
+                val auto = JSONObject(mod.callAttr("get_automation_summary", dbDir).toString())
+
+                runOnUiThread {
+                    val state = report.optString("state", "UNKNOWN")
+                    val recovered = report.optInt("interruptedRecovered", 0)
+                    val dbs = report.getJSONArray("databases")
+
+                    stateText.text = "ESTADO: $state · MODO: PAPER"
+                    stateText.setTextColor(
+                        Color.parseColor(
+                            when (state) {
+                                "READY" -> "#059669"
+                                "DEGRADED" -> "#D97706"
+                                else -> "#DC2626"
+                            }
+                        )
+                    )
+
+                    val dbLines = StringBuilder()
+                    for (i in 0 until dbs.length()) {
+                        val db = dbs.getJSONObject(i)
+                        val okLabel = if (db.optBoolean("integrityOk") && db.optBoolean("foreignKeysOk")) "OK" else "ERROR"
+                        dbLines.append("${db.optString("fileName")} · v${db.optInt("schemaVersion")} · $okLabel\n")
+                    }
+                    dbLines.append("Tareas interrumpidas recuperadas: $recovered\n")
+                    dbLines.append("WorkManager: 15 min (ligera) · 60 min (completa)")
+                    detailsText.text = dbLines.toString().trim()
+
+                    val sup = report.getJSONObject("supervisor")
+                    val agents = sup.getJSONArray("agents")
+                    val agLines = StringBuilder()
+                    agLines.append("COORDINADOR — 6 AGENTES LOCALES\n")
+                    agLines.append("DECISIÓN: ${sup.optString("decision")} (${sup.optString("execution")})\n")
+                    agLines.append("EJECUCIÓN REAL: BLOQUEADA\n\n")
+                    for (i in 0 until agents.length()) {
+                        val a = agents.getJSONObject(i)
+                        agLines.append("• ${a.optString("id")}: ${a.optString("detail")}\n")
+                    }
+                    agentsText.text = agLines.toString().trim()
+
+                    renderPaperSummary(paper)
+                    renderAutomationSummary(auto)
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    stateText.text = "ESTADO: ERROR"
+                    stateText.setTextColor(Color.parseColor("#DC2626"))
+                    detailsText.text = err.message ?: "No se pudo iniciar Python 3.11."
+                }
+            }
+        }.start()
+    }
+
+    private fun runLiveAnalysis() {
+        val pair = selectedPair
+        runOnUiThread {
+            agentsText.text = "Consultando velas cerradas públicas $pair (15m)..."
+        }
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("run_live_market_analysis", pair, "15m")
+                        .toString()
+                )
+                runOnUiThread {
+                    if (!res.optBoolean("available")) {
+                        agentsText.text = "MERCADO NO DISPONIBLE ($pair)\n${res.optString("error")}\nDECISIÓN: WAIT (NOT_AUTHORIZED)"
+                        return@runOnUiThread
+                    }
+                    val price = res.optDouble("lastClose", 0.0)
+                    if (price > 0.0) {
+                        lastLivePrices[pair] = price
+                    }
+                    val ind = res.getJSONObject("indicators")
+                    agentsText.text = buildString {
+                        append("$pair · 15m (VELAS CERRADAS: ${res.optInt("closedCount")})\n")
+                        append("CIERRE: $price USDT · SESGO: ${res.optString("bias")}\n")
+                        append("RSI14: ${ind.opt("rsi14")} · EMA20: ${ind.opt("ema20")} · EMA50: ${ind.opt("ema50")}\n")
+                        append("FRESCURA: ${if (res.optBoolean("freshnessOk")) "OK" else "AVISO"} · HUECOS: ${res.optInt("gaps")}\n")
+                        append("DECISIÓN: ${res.optString("decision")} (${res.optString("execution")})")
+                    }
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    agentsText.text = "Error analizando $pair: ${err.message}"
+                }
+            }
+        }.start()
+    }
+
+    private fun createVirtualAccount() {
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("create_paper_account", dbDirPath(), "Cartera PAPER Android", 10000.0)
+                        .toString()
+                )
+                runOnUiThread { renderPaperSummary(res) }
+            } catch (err: Exception) {
+                runOnUiThread { paperText.text = "Error PAPER: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun simulatePaperBuy() {
+        val pair = selectedPair
+        val refPrice = lastLivePrices[pair] ?: 0.0
+        if (refPrice <= 0.0) {
+            paperText.text = "Ejecuta primero 'Analizar $pair' para usar un precio de cierre real."
+            return
+        }
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("execute_paper_buy_cycle", dbDirPath(), pair, 500.0, refPrice)
+                        .toString()
+                )
+                runOnUiThread { renderPaperSummary(res) }
+            } catch (err: Exception) {
+                runOnUiThread { paperText.text = "Compra bloqueada: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun simulatePaperSell() {
+        val pair = selectedPair
+        val refPrice = lastLivePrices[pair] ?: 0.0
+        if (refPrice <= 0.0) {
+            paperText.text = "Ejecuta primero 'Analizar $pair' para usar un precio de cierre real."
+            return
+        }
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("execute_paper_sell_cycle", dbDirPath(), pair, refPrice)
+                        .toString()
+                )
+                runOnUiThread { renderPaperSummary(res) }
+            } catch (err: Exception) {
+                runOnUiThread { paperText.text = "Venta bloqueada: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun runLightweightCheck() {
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                mod.callAttr("run_scheduled_job", dbDir, "job-lightweight-check", "lightweight_check", selectedPair, "manual")
+                val auto = JSONObject(mod.callAttr("get_automation_summary", dbDir).toString())
+                runOnUiThread { renderAutomationSummary(auto) }
+            } catch (err: Exception) {
+                runOnUiThread { automationText.text = "Error en tarea: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun renderPaperSummary(paper: JSONObject) {
+        if (!paper.optBoolean("hasAccount")) {
+            paperText.text = "CARTERA PAPER · Sin cuenta virtual.\nPulsa 'Crear cartera PAPER' (no usa dinero real)."
+            return
+        }
+        val eq = paper.getJSONObject("invariant")
+        val pos = paper.getJSONArray("openPositions")
+        val posLines = StringBuilder()
+        for (i in 0 until pos.length()) {
+            val p = pos.getJSONObject(i)
+            posLines.append("  • ${p.optString("pair")}: ${p.optDouble("quantity")} @ ${p.optDouble("avgEntryPrice")}\n")
+        }
+        paperText.text = buildString {
+            append("CARTERA PAPER (${paper.optString("name")})\n")
+            append("Efectivo disponible: ${paper.optDouble("availableCash")} USDT\n")
+            append("Costes acumulados: ${paper.optDouble("totalCosts")} USDT · PnL realizado: ${paper.optDouble("realizedPnlTotal")} USDT\n")
+            append("Fills: ${paper.optInt("fillsCount")} · Abiertas: ${pos.length()} · Cerradas: ${paper.optInt("closedPositionsCount")}\n")
+            if (posLines.isNotEmpty()) append(posLines.toString())
+            append("Ecuación contable: ${if (eq.optBoolean("balanced")) "CUADRADA" else "ERROR"} (dif ${eq.optDouble("difference")})")
+        }
+    }
+
+    private fun renderAutomationSummary(auto: JSONObject) {
+        val jobs = auto.getJSONArray("jobs")
+        val lines = StringBuilder("AUTOMATIZACIÓN (WorkManager · security.db v2)\n")
+        for (i in 0 until jobs.length()) {
+            val j = jobs.getJSONObject(i)
+            val status = if (j.isNull("lastStatus")) "pendiente" else j.optString("lastStatus", "pendiente")
+            val summary = if (j.isNull("lastSummary")) "Sin ejecuciones aún" else j.optString("lastSummary", "Sin ejecuciones aún")
+            lines.append("• ${j.optString("label")} (${j.optInt("intervalMinutes")}m): $status\n")
+            lines.append("  $summary\n")
+        }
+        automationText.text = lines.toString().trim()
     }
 }
