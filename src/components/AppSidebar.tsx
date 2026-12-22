@@ -31,7 +31,7 @@ const NAV_ITEMS: {
   { id: 'agentes', label: 'Agentes', phaseHint: 'F4', icon: Bot },
   { id: 'cartera', label: 'Cartera PAPER', phaseHint: 'F5', icon: Wallet },
   { id: 'estrategias', label: 'Estrategias', phaseHint: 'F5', icon: FlaskConical },
-  { id: 'sistema', label: 'Sistema y seguridad', phaseHint: 'F1', icon: ShieldCheck },
+  { id: 'sistema', label: 'Sistema y seguridad', phaseHint: 'v1.0', icon: ShieldCheck },
 ];
 
 const STATE_COLOR: Record<SystemState, string> = {

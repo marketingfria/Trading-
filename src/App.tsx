@@ -161,7 +161,7 @@ export default function App() {
           </div>
 
           <span className="hidden sm:inline font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-            PAPER · {status.state} · Sin servidor · F5
+            PAPER · {status.state} · Sin servidor · v1.0.0
           </span>
         </header>
 

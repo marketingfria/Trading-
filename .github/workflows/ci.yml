@@ -27,16 +27,18 @@ jobs:
       - name: Verificar tipos TypeScript
         run: npm run lint
 
-      - name: Ejecutar pruebas F1–F5 (protección, contratos, motor, 6 agentes, PAPER y Holdout)
+      - name: Ejecutar pruebas F1–F7 (suite completa v1.0.0)
         run: npm test
 
       - name: Compilar aplicación frontend
         run: npm run build
 
-      - name: Comprobar ausencia de secretos y archivos .db rastreados
+      - name: Comprobar manifiesto Android, ausencia de secretos y archivos .db rastreados
         run: |
+          test -f android-scaffold/release-manifest.json
+          test -f docs/ANDROID_RELEASE_GUIDE.md
           if git ls-files | grep -E '\.(db|db-wal|db-shm|tibak|keystore|jks)$'; then
             echo "ERROR: No se permiten bases de datos, backups ni keystores en el repositorio."
             exit 1
           fi
-          echo "Verificación de repositorio limpio: OK"
+          echo "Verificación Release v1.0.0 limpia: OK"

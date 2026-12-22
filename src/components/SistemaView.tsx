@@ -16,6 +16,8 @@ import type {
   SystemStatusSnapshot,
 } from '../types/system';
 import { fileToBase64, formatBytes, formatDateTime, systemClient } from '../lib/systemClient';
+import { AutomationPanel } from './AutomationPanel';
+import { ReleasePanel } from './ReleasePanel';
 
 interface SistemaViewProps {
   status: SystemStatusSnapshot;
@@ -260,6 +262,22 @@ export function SistemaView({
           </div>
         ))}
       </section>
+
+      {/* Fase 6: Automatización (WorkManager / recuperación al abrir) */}
+      <AutomationPanel
+        onAuditChanged={async () => {
+          const fresh = await systemClient.getStatus();
+          onStatusUpdated(fresh);
+        }}
+      />
+
+      {/* Fase 7: Release v1.0.0 y transición a Android */}
+      <ReleasePanel
+        onAuditChanged={async () => {
+          const fresh = await systemClient.getStatus();
+          onStatusUpdated(fresh);
+        }}
+      />
 
       {/* Export + Verify/Restore */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">

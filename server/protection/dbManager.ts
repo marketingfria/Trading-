@@ -226,6 +226,43 @@ export const DB_MIGRATIONS: Record<DatabaseName, MigrationDef[]> = {
         );
       `,
     },
+    {
+      version: 2,
+      description: 'Programación de tareas periódicas (modelo WorkManager) e historial de ejecuciones.',
+      sql: `
+        CREATE TABLE IF NOT EXISTS scheduled_jobs (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK (kind IN ('full_analysis','lightweight_check')),
+          label TEXT NOT NULL,
+          description TEXT NOT NULL,
+          pair TEXT NOT NULL CHECK (pair IN ('BTC/USDT','ETH/USDT','SOL/USDT')),
+          interval_minutes INTEGER NOT NULL CHECK (interval_minutes >= 15 AND interval_minutes <= 1440),
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+          requires_network INTEGER NOT NULL DEFAULT 1 CHECK (requires_network IN (0,1)),
+          requires_battery_not_low INTEGER NOT NULL DEFAULT 1 CHECK (requires_battery_not_low IN (0,1)),
+          last_run_at TEXT,
+          last_status TEXT CHECK (last_status IN ('running','completed','failed','skipped','interrupted') OR last_status IS NULL),
+          next_due_at TEXT,
+          last_summary TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS job_executions (
+          id TEXT PRIMARY KEY,
+          job_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('full_analysis','lightweight_check')),
+          trigger_source TEXT NOT NULL CHECK (trigger_source IN ('manual','reopen_recovery','scheduler')),
+          status TEXT NOT NULL CHECK (status IN ('running','completed','failed','skipped','interrupted')),
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          duration_ms INTEGER,
+          summary TEXT NOT NULL,
+          detail_json TEXT,
+          FOREIGN KEY (job_id) REFERENCES scheduled_jobs(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_job_exec_started ON job_executions(started_at DESC);
+      `,
+    },
   ],
 };
 
@@ -336,7 +373,7 @@ export class DbManager {
     this.stateReason =
       recoveredCount > 0
         ? `Se recuperaron ${recoveredCount} tarea(s) interrumpida(s) del arranque anterior.`
-        : 'Cartera PAPER, validación Holdout, 6 agentes y SQLite ×3 (v2) activos; listos para Fase 6.';
+        : 'Versión 1.0.0 lista: SQLite ×3 (v2), 6 agentes, PAPER, Holdout y automatización verificados.';
 
     return this.getStatusSnapshot();
   }
@@ -494,25 +531,57 @@ export class DbManager {
   private recoverInterruptedTasks(): number {
     const db = this.handles.get('security');
     if (!db) return 0;
+    const now = new Date().toISOString();
+    let total = 0;
+
     const rows = db
       .prepare("SELECT id, kind FROM task_runs WHERE status = 'running'")
       .all() as { id: string; kind: string }[];
-    if (rows.length === 0) return 0;
-
-    const now = new Date().toISOString();
-    const stmt = db.prepare(
-      "UPDATE task_runs SET status = 'interrupted', finished_at = ?, detail = ? WHERE id = ?"
-    );
-    for (const row of rows) {
-      stmt.run(now, 'Tarea marcada como interrumpida tras reinicio o cierre inesperado.', row.id);
-      this.recordAudit(
-        'tarea',
-        'warning',
-        `Tarea interrumpida recuperada: ${row.kind}`,
-        `ID ${row.id}`
+    if (rows.length > 0) {
+      const stmt = db.prepare(
+        "UPDATE task_runs SET status = 'interrupted', finished_at = ?, detail = ? WHERE id = ?"
       );
+      for (const row of rows) {
+        stmt.run(now, 'Tarea marcada como interrumpida tras reinicio o cierre inesperado.', row.id);
+        this.recordAudit(
+          'tarea',
+          'warning',
+          `Tarea interrumpida recuperada: ${row.kind}`,
+          `ID ${row.id}`
+        );
+      }
+      total += rows.length;
     }
-    return rows.length;
+
+    try {
+      const execRows = db
+        .prepare("SELECT id, job_id as jobId, kind FROM job_executions WHERE status = 'running'")
+        .all() as { id: string; jobId: string; kind: string }[];
+      if (execRows.length > 0) {
+        const execStmt = db.prepare(
+          "UPDATE job_executions SET status = 'interrupted', finished_at = ?, summary = ? WHERE id = ?"
+        );
+        const jobStmt = db.prepare(
+          "UPDATE scheduled_jobs SET last_status = 'interrupted', last_summary = ?, updated_at = ? WHERE id = ?"
+        );
+        for (const r of execRows) {
+          const msg = 'Ejecución interrumpida por cierre o reinicio; requiere comprobación al abrir.';
+          execStmt.run(now, msg, r.id);
+          jobStmt.run(msg, now, r.jobId);
+          this.recordAudit(
+            'tarea',
+            'warning',
+            `Ejecución programada interrumpida: ${r.kind}`,
+            `Ejecución ${r.id}`
+          );
+        }
+        total += execRows.length;
+      }
+    } catch {
+      // job_executions may not exist on legacy v1 databases before migration
+    }
+
+    return total;
   }
 
   public recordAudit(

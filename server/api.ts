@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router, Request, Response } from 'express';
 import { dbManager } from './protection/dbManager';
 import { BackupService } from './protection/backupService';
@@ -9,12 +11,22 @@ import {
 } from './market/publicFeed';
 import { PaperService } from './paper/paperService';
 import { EvidenceService } from './evidence/evidenceService';
-import type { EvaluationSplit, StrategyStatus } from '../src/domain';
+import { AutomationService } from './automation/automationService';
+import {
+  AGENT_REGISTRY,
+  evaluateReleaseReadiness,
+  type EvaluationSplit,
+  type JobTriggerSource,
+  type StrategyStatus,
+} from '../src/domain';
 
 export const apiRouter = Router();
 const backupService = new BackupService(dbManager);
 const paperService = new PaperService(dbManager);
 const evidenceService = new EvidenceService(dbManager);
+const automationService = new AutomationService(dbManager, evidenceService);
+
+const VALID_TRIGGERS: readonly JobTriggerSource[] = ['manual', 'reopen_recovery', 'scheduler'];
 
 const VALID_SPLITS: readonly EvaluationSplit[] = ['in_sample', 'out_of_sample', 'holdout'];
 const VALID_STRATEGY_STATUSES: readonly StrategyStatus[] = [
@@ -330,5 +342,121 @@ apiRouter.post('/strategies/:id/status', (req: Request, res: Response) => {
     res.json(evidenceService.updateStrategyStatus(strategyId, status));
   } catch (err) {
     res.status(400).json({ error: (err as Error).message || 'No se pudo actualizar el estado de la estrategia.' });
+  }
+});
+
+// ---- Fase 6: Automatización (modelo WorkManager / recuperación al abrir) ----
+apiRouter.get('/automation/state', (_req: Request, res: Response) => {
+  try {
+    res.json(automationService.getState());
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'Error leyendo automatización.' });
+  }
+});
+
+apiRouter.post('/automation/reconcile', (_req: Request, res: Response) => {
+  try {
+    res.json(automationService.reconcileOnOpen());
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'No se pudo reconciliar el estado al abrir.' });
+  }
+});
+
+apiRouter.patch('/automation/jobs/:id', (req: Request, res: Response) => {
+  try {
+    const jobId = String(req.params.id || '').trim();
+    const state = automationService.updateJob(jobId, {
+      intervalMinutes: req.body?.intervalMinutes,
+      pair: req.body?.pair,
+      enabled: req.body?.enabled,
+    });
+    res.json(state);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo actualizar la tarea.' });
+  }
+});
+
+apiRouter.post('/automation/jobs/:id/run', async (req: Request, res: Response) => {
+  try {
+    const jobId = String(req.params.id || '').trim();
+    const rawTrigger = req.body?.triggerSource as JobTriggerSource | undefined;
+    const trigger: JobTriggerSource =
+      rawTrigger && VALID_TRIGGERS.includes(rawTrigger) ? rawTrigger : 'manual';
+    const result = await automationService.runJob(jobId, trigger);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo ejecutar la tarea.' });
+  }
+});
+
+// ---- Fase 7: Verificación Release v1.0.0 y manifiesto Android ----
+function buildLiveReleaseReport() {
+  const status = dbManager.getStatusSnapshot();
+  const strategies = evidenceService.listStrategies().items;
+  const holdoutLockedCount = strategies.filter((s) => s.strategy.holdoutLocked).length;
+  const verifiedBackupCount = status.backupHistory.filter((b) => b.verified && b.status === 'ok').length;
+  const root = process.cwd();
+
+  return evaluateReleaseReadiness({
+    appId: status.appId,
+    appVersion: status.appVersion,
+    mode: status.mode,
+    writesBlocked: status.writesBlocked,
+    databases: status.databases.map((d) => ({
+      name: d.name,
+      integrityOk: d.integrityOk,
+      foreignKeysOk: d.foreignKeysOk,
+      schemaVersion: d.schemaVersion,
+      expectedVersion: d.expectedVersion,
+    })),
+    holdoutLockedCount,
+    totalStrategies: strategies.length,
+    agentsCount: AGENT_REGISTRY.length,
+    agentsWithRealOrderPermission: AGENT_REGISTRY.filter((a) => a.canExecuteRealOrders).length,
+    agentsRequiringRemoteServer: AGENT_REGISTRY.filter((a) => a.requiresRemoteServer).length,
+    verifiedBackupCount,
+    pwaManifestPresent: fs.existsSync(path.join(root, 'public', 'manifest.webmanifest')),
+    serviceWorkerPresent: fs.existsSync(path.join(root, 'public', 'sw.js')),
+    androidManifestSpecPresent: fs.existsSync(path.join(root, 'android-scaffold', 'release-manifest.json')),
+    androidGuidePresent: fs.existsSync(path.join(root, 'docs', 'ANDROID_RELEASE_GUIDE.md')),
+  });
+}
+
+apiRouter.get('/system/release-readiness', (_req: Request, res: Response) => {
+  try {
+    res.json(buildLiveReleaseReport());
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'Error evaluando preparación Release.' });
+  }
+});
+
+apiRouter.post('/system/release-readiness/check', (_req: Request, res: Response) => {
+  try {
+    const report = buildLiveReleaseReport();
+    dbManager.recordAudit(
+      'seguridad',
+      report.status === 'ready_for_android_build' ? 'info' : 'warning',
+      `Verificación Release v${report.version}: ${report.status === 'ready_for_android_build' ? 'lista para build Android' : 'bloqueada'}`,
+      `${report.passedCount}/${report.totalCount} controles superados · ${report.blockingFailures} bloqueador(es) · ${report.recommendedWarnings} aviso(s).`
+    );
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'Error registrando verificación Release.' });
+  }
+});
+
+apiRouter.get('/system/release-manifest', (_req: Request, res: Response) => {
+  try {
+    const manifestPath = path.join(process.cwd(), 'android-scaffold', 'release-manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      res.status(404).json({ error: 'No se encontró android-scaffold/release-manifest.json.' });
+      return;
+    }
+    const content = fs.readFileSync(manifestPath, 'utf8');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="release-manifest-1.0.0.json"');
+    res.send(content);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'No se pudo leer el manifiesto Release.' });
   }
 });

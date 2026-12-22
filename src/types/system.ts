@@ -182,16 +182,16 @@ export const PHASE_ROADMAP: PhaseProgressItem[] = [
   {
     phase: 6,
     name: 'Automatización',
-    status: 'siguiente',
+    status: 'completada',
     summary: 'Programación de tareas periódicas (WorkManager / PWA offline) y recuperación al abrir.',
   },
   {
     phase: 7,
     name: 'Release',
-    status: 'pendiente',
-    summary: 'Identidad de paquete estable, firma permanente, migración verificada y pruebas físicas.',
+    status: 'completada',
+    summary: 'Identidad estable com.tradinginteligente.paper, v1.0.0, manifiesto Android y guía de firma/pruebas.',
   },
 ];
 
 export const APP_ID = 'com.tradinginteligente.paper';
-export const APP_VERSION = '0.5.0-fase5';
+export const APP_VERSION = '1.0.0';

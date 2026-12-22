@@ -214,7 +214,9 @@ export function InicioView({
         <section className="xl:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200">
             <h2 className="text-sm font-semibold text-[#0F172A]">Plan de construcción (7 fases)</h2>
-            <p className="text-xs text-slate-500">Avanzamos paso a paso con auditoría al cierre.</p>
+            <p className="text-xs text-slate-500">
+              {status.phases.filter((p) => p.status === 'completada').length} / {status.phases.length} completadas y auditadas · v{status.appVersion}.
+            </p>
           </div>
           <ol className="divide-y divide-slate-100">
             {status.phases.map((p) => (

@@ -7,3 +7,5 @@ export * from './multiTimeframe';
 export * from './agentsEngine';
 export * from './paperLedger';
 export * from './backtestEngine';
+export * from './automationScheduler';
+export * from './releaseReadiness';

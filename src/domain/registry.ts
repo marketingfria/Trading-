@@ -119,5 +119,5 @@ export const DOMAIN_MODULES = [
   { name: 'agents', layer: 'dominio puro', target: '6 agentes independientes y supervisor', status: 'activa' as const },
   { name: 'paper', layer: 'dominio puro', target: 'Intención → Orden → Fill → Posición → Cierre', status: 'activa' as const },
   { name: 'evidence', layer: 'dominio puro', target: 'Backtesting, out-of-sample y bloqueo Holdout', status: 'activa' as const },
-  { name: 'automation', layer: 'plataforma', target: 'WorkManager Android / caché offline PWA', status: 'fase_6' as const },
+  { name: 'automation', layer: 'plataforma', target: 'WorkManager Android / caché offline PWA', status: 'activa' as const },
 ] as const;

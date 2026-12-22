@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test server/protection/protection.test.ts src/domain/domain.test.ts src/domain/motor.test.ts src/domain/agents.test.ts server/paper/paper.test.ts"
+    "test": "tsx --test server/protection/protection.test.ts src/domain/domain.test.ts src/domain/motor.test.ts src/domain/agents.test.ts server/paper/paper.test.ts src/domain/automation.test.ts server/automation/automation.test.ts src/domain/release.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

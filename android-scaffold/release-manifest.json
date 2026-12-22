@@ -1,0 +1,45 @@
+{
+  "appName": "Trading Inteligente",
+  "packageId": "com.tradinginteligente.paper",
+  "versionName": "1.0.0",
+  "versionCode": 10000,
+  "mode": "PAPER_ONLY",
+  "allowsRealOrders": false,
+  "requiresExchangeApiKeys": false,
+  "requiresRemoteBackend": false,
+  "targetAndroid": {
+    "stack": ["Kotlin", "Chaquopy", "Python 3.11", "SQLite", "WorkManager"],
+    "minSdk": 26,
+    "signing": "external-keystore-never-in-git"
+  },
+  "databases": [
+    { "fileName": "paper.db", "schemaVersion": 2, "journalMode": "DELETE" },
+    { "fileName": "evidence.db", "schemaVersion": 2, "journalMode": "DELETE" },
+    { "fileName": "security.db", "schemaVersion": 2, "journalMode": "DELETE" }
+  ],
+  "workManager": [
+    {
+      "uniqueWorkName": "com.tradinginteligente.paper.LIGHTWEIGHT_CHECK",
+      "minIntervalMinutes": 15,
+      "requiresNetwork": false
+    },
+    {
+      "uniqueWorkName": "com.tradinginteligente.paper.FULL_ANALYSIS",
+      "minIntervalMinutes": 60,
+      "requiresNetwork": true
+    }
+  ],
+  "domainModules": [
+    "src/domain/contracts.ts",
+    "src/domain/registry.ts",
+    "src/domain/validators.ts",
+    "src/domain/marketQuality.ts",
+    "src/domain/technicalEngine.ts",
+    "src/domain/multiTimeframe.ts",
+    "src/domain/agentsEngine.ts",
+    "src/domain/paperLedger.ts",
+    "src/domain/backtestEngine.ts",
+    "src/domain/automationScheduler.ts",
+    "src/domain/releaseReadiness.ts"
+  ]
+}

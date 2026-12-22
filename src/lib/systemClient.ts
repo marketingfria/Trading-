@@ -104,6 +104,30 @@ export const systemClient = {
     });
     return (await res.json()) as BackupRestoreResult;
   },
+
+  getReleaseReadiness: () =>
+    requestJson<import('../domain').ReleaseReadinessReport>('/api/system/release-readiness'),
+
+  runReleaseCheck: () =>
+    requestJson<import('../domain').ReleaseReadinessReport>('/api/system/release-readiness/check', {
+      method: 'POST',
+    }),
+
+  async downloadReleaseManifest(): Promise<void> {
+    const res = await fetch('/api/system/release-manifest');
+    if (!res.ok) {
+      throw new Error('No se pudo descargar el manifiesto de transición Android.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'release-manifest-1.0.0.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };
 
 export function formatBytes(bytes: number): string {
