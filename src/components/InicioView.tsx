@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Database, RefreshCw } from 'lucide-react';
 import type { NavSection, SystemStatusSnapshot } from '../types/system';
+import type { SupervisorDecisionOutput } from '../domain';
 import { formatBytes, formatDateTime } from '../lib/systemClient';
 
 interface InicioViewProps {
@@ -7,6 +8,13 @@ interface InicioViewProps {
   busy: boolean;
   onRunDiagnostics: () => Promise<void>;
   onNavigate: (section: NavSection) => void;
+  selectedPair: string;
+  marketAvailable: boolean | null;
+  marketFresh: boolean;
+  marketError: string | null;
+  lastSupervisorDecision: SupervisorDecisionOutput | null;
+  paperCash: number | null;
+  paperBalanced: boolean | null;
 }
 
 const STATE_COLOR: Record<SystemStatusSnapshot['state'], string> = {
@@ -20,7 +28,19 @@ const STATE_COLOR: Record<SystemStatusSnapshot['state'], string> = {
   ERROR: 'text-[#DC2626]',
 };
 
-export function InicioView({ status, busy, onRunDiagnostics, onNavigate }: InicioViewProps) {
+export function InicioView({
+  status,
+  busy,
+  onRunDiagnostics,
+  onNavigate,
+  selectedPair,
+  marketAvailable,
+  marketFresh,
+  marketError,
+  lastSupervisorDecision,
+  paperCash,
+  paperBalanced,
+}: InicioViewProps) {
   const allDbsOk = status.databases.every((db) => db.integrityOk && db.foreignKeysOk);
 
   return (
@@ -97,15 +117,41 @@ export function InicioView({ status, busy, onRunDiagnostics, onNavigate }: Inici
           </p>
         </div>
 
-        <div className="bg-white p-4 sm:p-5">
-          <p className="text-xs text-slate-500">Datos públicos ({status.selectedPair})</p>
-          <p className="mt-1 font-mono text-xl font-semibold text-slate-500 tabular-nums">
-            No iniciado
+        <button
+          type="button"
+          onClick={() => onNavigate('mercado')}
+          className="bg-white p-4 sm:p-5 text-left hover:bg-slate-50/70 transition-colors"
+        >
+          <p className="text-xs text-slate-500">Datos públicos ({selectedPair})</p>
+          <p
+            className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
+              marketAvailable === true && marketFresh
+                ? 'text-[#059669]'
+                : marketAvailable === true
+                  ? 'text-[#D97706]'
+                  : marketError
+                    ? 'text-[#D97706]'
+                    : 'text-[#1D4ED8]'
+            }`}
+          >
+            {marketAvailable === true
+              ? marketFresh
+                ? 'Activos'
+                : 'Revisar'
+              : marketError
+                ? 'Sin red'
+                : 'Abrir motor'}
           </p>
           <p className="mt-1 text-[11px] text-slate-500">
-            Se activa en Fase 3 (sin datos antiguos)
+            {marketAvailable === true
+              ? marketFresh
+                ? 'Velas cerradas verificadas'
+                : 'Hay temporalidades con aviso'
+              : marketError
+                ? 'No se usan datos antiguos'
+                : 'Consulta pública (Fase 3)'}
           </p>
-        </div>
+        </button>
 
         <div className="bg-white p-4 sm:p-5">
           <p className="text-xs text-slate-500">Último diagnóstico</p>
@@ -214,20 +260,69 @@ export function InicioView({ status, busy, onRunDiagnostics, onNavigate }: Inici
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
           <div>
             <p className="font-medium text-[#0F172A]">Seis agentes</p>
-            <p className="mt-0.5 text-slate-500">
-              Pendiente de Fase 4. Decisión por defecto: <span className="font-mono font-semibold text-slate-700">WAIT</span> (sin ejecución autorizada).
-            </p>
+            {lastSupervisorDecision ? (
+              <p className="mt-0.5 text-slate-500">
+                {lastSupervisorDecision.pair}:{' '}
+                <span className="font-mono font-semibold text-[#0F172A]">
+                  {lastSupervisorDecision.decision}
+                </span>{' '}
+                ({lastSupervisorDecision.execution}).{' '}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('agentes')}
+                  className="text-[#1D4ED8] hover:underline"
+                >
+                  Ver reporte
+                </button>
+              </p>
+            ) : (
+              <p className="mt-0.5 text-slate-500">
+                Motor activo (F4). Decisión por defecto:{' '}
+                <span className="font-mono font-semibold text-slate-700">WAIT</span>.{' '}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('agentes')}
+                  className="text-[#1D4ED8] hover:underline"
+                >
+                  Ejecutar ciclo
+                </button>
+              </p>
+            )}
           </div>
           <div>
             <p className="font-medium text-[#0F172A]">Cartera PAPER</p>
             <p className="mt-0.5 text-slate-500">
-              Base <span className="font-mono">paper.db</span> inicializada. Ledger contable y fills se conectan en Fase 5.
+              {paperCash !== null ? (
+                <>
+                  Disponible:{' '}
+                  <span className="font-mono font-semibold text-[#0F172A]">
+                    {paperCash.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT
+                  </span>{' '}
+                  ({paperBalanced ? 'cuadrada' : 'revisar'}).{' '}
+                </>
+              ) : (
+                <>Almacén <span className="font-mono">paper.db</span> v2 operativo. </>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('cartera')}
+                className="text-[#1D4ED8] hover:underline"
+              >
+                Gestionar
+              </button>
             </p>
           </div>
           <div>
             <p className="font-medium text-[#0F172A]">Estrategias y Holdout</p>
             <p className="mt-0.5 text-slate-500">
-              Base <span className="font-mono">evidence.db</span> lista con bloqueo <span className="font-mono">holdout_locked = 1</span>.
+              <span className="font-mono">evidence.db</span> v2 con <span className="font-mono">holdout_locked = 1</span>.{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('estrategias')}
+                className="text-[#1D4ED8] hover:underline"
+              >
+                Evaluar
+              </button>
             </p>
           </div>
         </div>

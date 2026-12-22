@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Menu, RefreshCw, X } from 'lucide-react';
 import type { NavSection, SystemStatusSnapshot } from './types/system';
+import type { EngineMarketSnapshot, SixAgentRunResult, TradingPair } from './domain';
 import { systemClient } from './lib/systemClient';
 import { AppSidebar } from './components/AppSidebar';
 import { InicioView } from './components/InicioView';
+import { MercadoView } from './components/MercadoView';
+import { AgentesView } from './components/AgentesView';
+import { CarteraPaperView } from './components/CarteraPaperView';
+import { EstrategiasView } from './components/EstrategiasView';
 import { SistemaView } from './components/SistemaView';
-import { RoadmapSectionView } from './components/RoadmapSectionView';
+import type { PaperStateDto } from './lib/paperClient';
 
 const SECTION_TITLES: Record<NavSection, string> = {
   inicio: 'Inicio',
@@ -23,6 +28,11 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  const [selectedPair, setSelectedPair] = useState<TradingPair>('BTC/USDT');
+  const [marketSnapshot, setMarketSnapshot] = useState<EngineMarketSnapshot | null>(null);
+  const [marketError, setMarketError] = useState<string | null>(null);
+  const [lastAgentRun, setLastAgentRun] = useState<SixAgentRunResult | null>(null);
+  const [paperState, setPaperState] = useState<PaperStateDto | null>(null);
 
   const loadStatus = useCallback(async () => {
     setBootError(null);
@@ -50,6 +60,14 @@ export default function App() {
       setNotice({ text: message, tone: 'info' });
     }
   }, []);
+
+  const handleMarketUpdated = useCallback(
+    (snap: EngineMarketSnapshot | null, err: string | null) => {
+      setMarketSnapshot(snap);
+      setMarketError(err);
+    },
+    []
+  );
 
   const handleRunDiagnostics = useCallback(async () => {
     setBusy(true);
@@ -143,7 +161,7 @@ export default function App() {
           </div>
 
           <span className="hidden sm:inline font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-            PAPER · {status.state} · Sin servidor · F2
+            PAPER · {status.state} · Sin servidor · F5
           </span>
         </header>
 
@@ -175,8 +193,44 @@ export default function App() {
               busy={busy}
               onRunDiagnostics={handleRunDiagnostics}
               onNavigate={setActiveSection}
+              selectedPair={selectedPair}
+              marketAvailable={marketSnapshot ? marketSnapshot.available : null}
+              marketFresh={marketSnapshot?.reliableForAnalysis ?? false}
+              marketError={marketError}
+              lastSupervisorDecision={lastAgentRun?.envelopes.supervisor.data ?? null}
+              paperCash={paperState?.account?.availableCash ?? null}
+              paperBalanced={paperState?.invariant?.balanced ?? null}
             />
           )}
+
+          {activeSection === 'mercado' && (
+            <MercadoView
+              selectedPair={selectedPair}
+              onSelectPair={setSelectedPair}
+              snapshot={marketSnapshot}
+              onSnapshotUpdated={handleMarketUpdated}
+            />
+          )}
+
+          {activeSection === 'agentes' && (
+            <AgentesView
+              selectedPair={selectedPair}
+              onSelectPair={setSelectedPair}
+              snapshot={marketSnapshot}
+              onSnapshotUpdated={handleMarketUpdated}
+              lastRun={lastAgentRun}
+              onRunCompleted={setLastAgentRun}
+            />
+          )}
+
+          {activeSection === 'cartera' && (
+            <CarteraPaperView
+              marketSnapshot={marketSnapshot}
+              onPaperUpdated={setPaperState}
+            />
+          )}
+
+          {activeSection === 'estrategias' && <EstrategiasView />}
 
           {activeSection === 'sistema' && (
             <SistemaView
@@ -185,10 +239,6 @@ export default function App() {
               onRunDiagnostics={handleRunDiagnostics}
               onStatusUpdated={handleStatusUpdated}
             />
-          )}
-
-          {activeSection !== 'inicio' && activeSection !== 'sistema' && (
-            <RoadmapSectionView section={activeSection} />
           )}
         </main>
       </div>

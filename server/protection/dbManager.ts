@@ -75,6 +75,65 @@ export const DB_MIGRATIONS: Record<DatabaseName, MigrationDef[]> = {
         );
       `,
     },
+    {
+      version: 2,
+      description: 'Ciclo de vida PAPER completo: intenciones, órdenes pendientes, fills y posiciones.',
+      sql: `
+        CREATE TABLE IF NOT EXISTS paper_intents (
+          id TEXT PRIMARY KEY,
+          account_id TEXT NOT NULL,
+          pair TEXT NOT NULL CHECK (pair IN ('BTC/USDT','ETH/USDT','SOL/USDT')),
+          side TEXT NOT NULL CHECK (side IN ('buy','sell')),
+          requested_notional REAL NOT NULL CHECK (requested_notional > 0),
+          reason TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','promoted','cancelled')),
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (account_id) REFERENCES paper_accounts(id)
+        );
+        CREATE TABLE IF NOT EXISTS paper_orders (
+          id TEXT PRIMARY KEY,
+          intent_id TEXT NOT NULL,
+          account_id TEXT NOT NULL,
+          pair TEXT NOT NULL CHECK (pair IN ('BTC/USDT','ETH/USDT','SOL/USDT')),
+          side TEXT NOT NULL CHECK (side IN ('buy','sell')),
+          quantity REAL NOT NULL CHECK (quantity > 0),
+          ref_price REAL NOT NULL CHECK (ref_price > 0),
+          status TEXT NOT NULL CHECK (status IN ('pending','filled','cancelled','rejected')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (intent_id) REFERENCES paper_intents(id),
+          FOREIGN KEY (account_id) REFERENCES paper_accounts(id)
+        );
+        CREATE TABLE IF NOT EXISTS paper_fills (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          account_id TEXT NOT NULL,
+          pair TEXT NOT NULL CHECK (pair IN ('BTC/USDT','ETH/USDT','SOL/USDT')),
+          side TEXT NOT NULL CHECK (side IN ('buy','sell')),
+          quantity REAL NOT NULL CHECK (quantity > 0),
+          ref_price REAL NOT NULL CHECK (ref_price > 0),
+          fill_price REAL NOT NULL CHECK (fill_price > 0),
+          gross_notional REAL NOT NULL CHECK (gross_notional > 0),
+          fee REAL NOT NULL CHECK (fee >= 0),
+          slippage_cost REAL NOT NULL CHECK (slippage_cost >= 0),
+          executed_at TEXT NOT NULL,
+          FOREIGN KEY (order_id) REFERENCES paper_orders(id),
+          FOREIGN KEY (account_id) REFERENCES paper_accounts(id)
+        );
+        CREATE TABLE IF NOT EXISTS paper_positions (
+          id TEXT PRIMARY KEY,
+          account_id TEXT NOT NULL,
+          pair TEXT NOT NULL CHECK (pair IN ('BTC/USDT','ETH/USDT','SOL/USDT')),
+          quantity REAL NOT NULL CHECK (quantity >= 0),
+          avg_entry_price REAL NOT NULL CHECK (avg_entry_price >= 0),
+          realized_pnl REAL NOT NULL DEFAULT 0,
+          status TEXT NOT NULL CHECK (status IN ('open','closed')),
+          opened_at TEXT NOT NULL,
+          closed_at TEXT,
+          FOREIGN KEY (account_id) REFERENCES paper_accounts(id)
+        );
+      `,
+    },
   ],
   evidence: [
     {
@@ -104,6 +163,23 @@ export const DB_MIGRATIONS: Record<DatabaseName, MigrationDef[]> = {
           split TEXT NOT NULL CHECK (split IN ('in_sample','out_of_sample','holdout')),
           metrics_json TEXT NOT NULL,
           recorded_at TEXT NOT NULL,
+          FOREIGN KEY (strategy_id, strategy_version) REFERENCES strategies(id, version)
+        );
+      `,
+    },
+    {
+      version: 2,
+      description: 'Auditoría de bloqueos Holdout y evaluaciones walk-forward.',
+      sql: `
+        CREATE TABLE IF NOT EXISTS holdout_audit (
+          id TEXT PRIMARY KEY,
+          strategy_id TEXT NOT NULL,
+          strategy_version TEXT NOT NULL,
+          split TEXT NOT NULL CHECK (split IN ('in_sample','out_of_sample','holdout')),
+          action TEXT NOT NULL,
+          blocked INTEGER NOT NULL CHECK (blocked IN (0,1)),
+          detail TEXT NOT NULL,
+          created_at TEXT NOT NULL,
           FOREIGN KEY (strategy_id, strategy_version) REFERENCES strategies(id, version)
         );
       `,
@@ -260,7 +336,7 @@ export class DbManager {
     this.stateReason =
       recoveredCount > 0
         ? `Se recuperaron ${recoveredCount} tarea(s) interrumpida(s) del arranque anterior.`
-        : 'Contratos v1.0.0 sin servidor y almacenes SQLite protegidos; listos para Fase 3.';
+        : 'Cartera PAPER, validación Holdout, 6 agentes y SQLite ×3 (v2) activos; listos para Fase 6.';
 
     return this.getStatusSnapshot();
   }

@@ -114,10 +114,10 @@ export const AGENT_REGISTRY: AgentDescriptor[] = [
 export const DOMAIN_MODULES = [
   { name: 'protection', layer: 'infraestructura', target: 'SQLite ×3, migraciones, integridad, cifrado y restauración', status: 'activa' as const },
   { name: 'contracts', layer: 'dominio puro', target: 'Esquemas v1.0.0 portables Kotlin/Python/TS', status: 'activa' as const },
-  { name: 'market', layer: 'dominio puro', target: 'Ingesta pública, frescura y velas cerradas', status: 'fase_3' as const },
-  { name: 'technical', layer: 'dominio puro', target: 'Indicadores y estructura de mercado', status: 'fase_3' as const },
-  { name: 'agents', layer: 'dominio puro', target: '6 agentes independientes y supervisor', status: 'fase_4' as const },
-  { name: 'paper', layer: 'dominio puro', target: 'Intención → Orden → Fill → Posición → Cierre', status: 'fase_5' as const },
-  { name: 'evidence', layer: 'dominio puro', target: 'Backtesting, out-of-sample y bloqueo Holdout', status: 'fase_5' as const },
+  { name: 'market', layer: 'dominio puro', target: 'Ingesta pública, frescura y velas cerradas', status: 'activa' as const },
+  { name: 'technical', layer: 'dominio puro', target: 'Indicadores y estructura de mercado', status: 'activa' as const },
+  { name: 'agents', layer: 'dominio puro', target: '6 agentes independientes y supervisor', status: 'activa' as const },
+  { name: 'paper', layer: 'dominio puro', target: 'Intención → Orden → Fill → Posición → Cierre', status: 'activa' as const },
+  { name: 'evidence', layer: 'dominio puro', target: 'Backtesting, out-of-sample y bloqueo Holdout', status: 'activa' as const },
   { name: 'automation', layer: 'plataforma', target: 'WorkManager Android / caché offline PWA', status: 'fase_6' as const },
 ] as const;

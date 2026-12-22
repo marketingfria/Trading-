@@ -22,16 +22,17 @@ test('DbManager initializes 3 separate SQLite DBs with idempotent migrations', (
     for (const db of snap.databases) {
       assert.equal(db.integrityOk, true);
       assert.equal(db.foreignKeysOk, true);
-      assert.equal(db.schemaVersion, 1);
+      assert.equal(db.schemaVersion, db.expectedVersion);
       assert.ok(fs.existsSync(path.join(dir, db.fileName)));
     }
+    const expectedTotalMigrations = snap.databases.reduce((acc, d) => acc + d.expectedVersion, 0);
     mgr.closeAll();
 
     // Re-init must be idempotent
     const mgr2 = new DbManager(dir);
     const snap2 = mgr2.init();
     assert.equal(snap2.state, 'READY');
-    assert.equal(snap2.migrations.length, 3);
+    assert.equal(snap2.migrations.length, expectedTotalMigrations);
     mgr2.closeAll();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

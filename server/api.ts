@@ -1,9 +1,29 @@
 import { Router, Request, Response } from 'express';
 import { dbManager } from './protection/dbManager';
 import { BackupService } from './protection/backupService';
+import {
+  fetchPublicMarketSnapshot,
+  fetchPublicTimeframeSeries,
+  parseTimeframe,
+  parseTradingPair,
+} from './market/publicFeed';
+import { PaperService } from './paper/paperService';
+import { EvidenceService } from './evidence/evidenceService';
+import type { EvaluationSplit, StrategyStatus } from '../src/domain';
 
 export const apiRouter = Router();
 const backupService = new BackupService(dbManager);
+const paperService = new PaperService(dbManager);
+const evidenceService = new EvidenceService(dbManager);
+
+const VALID_SPLITS: readonly EvaluationSplit[] = ['in_sample', 'out_of_sample', 'holdout'];
+const VALID_STRATEGY_STATUSES: readonly StrategyStatus[] = [
+  'draft',
+  'testing',
+  'approved',
+  'disabled',
+  'rejected',
+];
 
 function sanitizeFileName(raw: unknown): string {
   const s = typeof raw === 'string' ? raw.trim() : 'backup.tibak';
@@ -112,5 +132,203 @@ apiRouter.post('/system/backups/restore', (req: Request, res: Response) => {
       status: null,
       error: (err as Error).message || 'Error al restaurar la copia.',
     });
+  }
+});
+
+// ---- Fase 3: Motor de mercado público (solo lectura, sin claves privadas) ----
+apiRouter.get('/market/snapshot', async (req: Request, res: Response) => {
+  const pair = parseTradingPair(req.query.pair ?? 'BTC/USDT');
+  if (!pair) {
+    res.status(400).json({ error: 'Par no permitido. Usa BTC/USDT, ETH/USDT o SOL/USDT.' });
+    return;
+  }
+  try {
+    const snapshot = await fetchPublicMarketSnapshot(pair);
+    res.status(snapshot.available ? 200 : 503).json(snapshot);
+  } catch (err) {
+    res.status(502).json({
+      error: (err as Error).message || 'No se pudo consultar el motor de mercado público.',
+    });
+  }
+});
+
+apiRouter.get('/market/series', async (req: Request, res: Response) => {
+  const pair = parseTradingPair(req.query.pair ?? 'BTC/USDT');
+  const timeframe = parseTimeframe(req.query.timeframe ?? '15m');
+  if (!pair || !timeframe) {
+    res.status(400).json({ error: 'Par o temporalidad no permitidos.' });
+    return;
+  }
+  try {
+    const result = await fetchPublicTimeframeSeries(pair, timeframe);
+    res.status(result.error ? 503 : 200).json(result);
+  } catch (err) {
+    res.status(502).json({
+      error: (err as Error).message || 'No se pudo consultar la serie de velas.',
+    });
+  }
+});
+
+// ---- Fase 5: Cartera virtual PAPER (paper.db v2) ----
+apiRouter.get('/paper/state', (_req: Request, res: Response) => {
+  try {
+    res.json(paperService.getState());
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'Error leyendo cartera PAPER.' });
+  }
+});
+
+apiRouter.post('/paper/accounts', (req: Request, res: Response) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name : 'Cartera PAPER Principal';
+    const initialBalance = Number(req.body?.initialBalance);
+    res.status(201).json(paperService.createAccount(name, initialBalance));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo crear la cartera PAPER.' });
+  }
+});
+
+apiRouter.post('/paper/deposit', (req: Request, res: Response) => {
+  try {
+    const amount = Number(req.body?.amount);
+    res.json(paperService.addVirtualDeposit(amount));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo registrar el depósito virtual.' });
+  }
+});
+
+apiRouter.post('/paper/intents', (req: Request, res: Response) => {
+  try {
+    const pair = parseTradingPair(req.body?.pair);
+    const side = req.body?.side === 'buy' || req.body?.side === 'sell' ? req.body.side : null;
+    const requestedNotional = Number(req.body?.requestedNotional);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+    if (!pair || !side) {
+      res.status(400).json({ error: 'Par o dirección (buy/sell) inválidos.' });
+      return;
+    }
+    res.status(201).json(paperService.createIntent(pair, side, requestedNotional, reason));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo registrar la intención.' });
+  }
+});
+
+apiRouter.post('/paper/intents/:id/order', async (req: Request, res: Response) => {
+  try {
+    const intentId = String(req.params.id || '').trim();
+    const rawPrice = req.body?.refPrice !== undefined ? Number(req.body.refPrice) : undefined;
+    let refPrice = rawPrice && Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : 0;
+
+    if (refPrice <= 0) {
+      const pair = parseTradingPair(req.body?.pair);
+      if (!pair) {
+        res.status(400).json({ error: 'Indica un precio de referencia válido o un par permitido.' });
+        return;
+      }
+      const live = await fetchPublicTimeframeSeries(pair, '1m', 30);
+      const last = live.series.candles[live.series.candles.length - 1];
+      if (!last) {
+        res.status(503).json({ error: 'No hay precio de cierre reciente disponible para crear la orden.' });
+        return;
+      }
+      refPrice = last.close;
+    }
+
+    res.status(201).json(paperService.promoteIntentToOrder(intentId, refPrice));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo convertir la intención en orden.' });
+  }
+});
+
+apiRouter.post('/paper/orders/:id/cancel', (req: Request, res: Response) => {
+  try {
+    const orderId = String(req.params.id || '').trim();
+    res.json(paperService.cancelPendingOrder(orderId));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo cancelar la orden.' });
+  }
+});
+
+apiRouter.post('/paper/orders/:id/fill', async (req: Request, res: Response) => {
+  try {
+    const orderId = String(req.params.id || '').trim();
+    const rawPrice = req.body?.refPrice !== undefined ? Number(req.body.refPrice) : undefined;
+    let execPrice = rawPrice && Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : undefined;
+
+    if (!execPrice) {
+      const pair = parseTradingPair(req.body?.pair);
+      if (pair) {
+        const live = await fetchPublicTimeframeSeries(pair, '1m', 30);
+        const last = live.series.candles[live.series.candles.length - 1];
+        if (last) execPrice = last.close;
+      }
+    }
+
+    res.json(paperService.fillPendingOrder(orderId, execPrice));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo ejecutar el fill simulado.' });
+  }
+});
+
+// ---- Fase 5: Estrategias y protección Holdout (evidence.db v2) ----
+apiRouter.get('/strategies', (_req: Request, res: Response) => {
+  try {
+    res.json(evidenceService.listStrategies());
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'Error leyendo estrategias.' });
+  }
+});
+
+apiRouter.post('/strategies/:id/evaluate', async (req: Request, res: Response) => {
+  try {
+    const strategyId = String(req.params.id || '').trim();
+    const pair = parseTradingPair(req.body?.pair ?? 'BTC/USDT');
+    const timeframe = parseTimeframe(req.body?.timeframe ?? '1h');
+    if (!pair || !timeframe) {
+      res.status(400).json({ error: 'Par o temporalidad inválidos para evaluación histórica.' });
+      return;
+    }
+
+    const live = await fetchPublicTimeframeSeries(pair, timeframe, 240);
+    if (live.error || live.series.candles.length < 90) {
+      res.status(503).json({
+        error: live.error || 'Velas cerradas insuficientes para particionar in_sample / out_of_sample / holdout.',
+      });
+      return;
+    }
+
+    res.json(evidenceService.recordBacktestEvaluation(strategyId, live.series.candles));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo evaluar la estrategia.' });
+  }
+});
+
+apiRouter.post('/strategies/:id/mutate-params', (req: Request, res: Response) => {
+  try {
+    const strategyId = String(req.params.id || '').trim();
+    const split = req.body?.readingSplit as EvaluationSplit;
+    if (!VALID_SPLITS.includes(split)) {
+      res.status(400).json({ error: 'Partición inválida. Usa in_sample, out_of_sample o holdout.' });
+      return;
+    }
+    const note = typeof req.body?.note === 'string' ? req.body.note : 'Intento de ajuste de parámetros.';
+    const result = evidenceService.attemptParameterMutation(strategyId, split, note);
+    res.status(result.allowed ? 200 : 403).json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo validar el ajuste.' });
+  }
+});
+
+apiRouter.post('/strategies/:id/status', (req: Request, res: Response) => {
+  try {
+    const strategyId = String(req.params.id || '').trim();
+    const status = req.body?.status as StrategyStatus;
+    if (!VALID_STRATEGY_STATUSES.includes(status)) {
+      res.status(400).json({ error: 'Estado de estrategia inválido.' });
+      return;
+    }
+    res.json(evidenceService.updateStrategyStatus(strategyId, status));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo actualizar el estado de la estrategia.' });
   }
 });

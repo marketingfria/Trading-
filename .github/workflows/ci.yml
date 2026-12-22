@@ -27,7 +27,7 @@ jobs:
       - name: Verificar tipos TypeScript
         run: npm run lint
 
-      - name: Ejecutar pruebas de protección (F1) y dominio/contratos (F2)
+      - name: Ejecutar pruebas F1–F5 (protección, contratos, motor, 6 agentes, PAPER y Holdout)
         run: npm test
 
       - name: Compilar aplicación frontend

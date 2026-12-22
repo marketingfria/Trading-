@@ -135,9 +135,9 @@ export interface SystemStatusSnapshot {
   state: SystemState;
   stateReason: string;
   engineStatus: 'online' | 'degraded' | 'error';
-  dataFeedStatus: 'no_iniciado';
+  dataFeedStatus: 'no_iniciado' | 'disponible' | 'sin_conexion';
   writesBlocked: boolean;
-  selectedPair: 'BTC/USDT';
+  selectedPair: 'BTC/USDT' | 'ETH/USDT' | 'SOL/USDT';
   lastValidUpdate: string | null;
   lastDiagnosticAt: string;
   databases: DatabaseStatus[];
@@ -164,25 +164,25 @@ export const PHASE_ROADMAP: PhaseProgressItem[] = [
   {
     phase: 3,
     name: 'Motor',
-    status: 'siguiente',
+    status: 'completada',
     summary: 'Datos públicos, control de frescura/velas cerradas, indicadores y coordinador multitemporal.',
   },
   {
     phase: 4,
     name: 'Seis agentes',
-    status: 'pendiente',
+    status: 'completada',
     summary: 'Agentes Mercado, Técnico, Multitemporal, Oportunidades, Riesgo y Supervisor con contratos.',
   },
   {
     phase: 5,
     name: 'PAPER completo',
-    status: 'pendiente',
+    status: 'completada',
     summary: 'Ciclo intención → orden → fill → posición → cierre, comisiones, inventario y Holdout.',
   },
   {
     phase: 6,
     name: 'Automatización',
-    status: 'pendiente',
+    status: 'siguiente',
     summary: 'Programación de tareas periódicas (WorkManager / PWA offline) y recuperación al abrir.',
   },
   {
@@ -194,4 +194,4 @@ export const PHASE_ROADMAP: PhaseProgressItem[] = [
 ];
 
 export const APP_ID = 'com.tradinginteligente.paper';
-export const APP_VERSION = '0.2.0-fase2';
+export const APP_VERSION = '0.5.0-fase5';
