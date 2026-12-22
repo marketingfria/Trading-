@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+dist/
+server.js
+
+# Local runtime databases & backups (never commit user data or secrets)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.tibak
+
+# Environment & Android signing secrets
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+
+# Logs & Playwright artifacts
+*.log
+.playwright-artifacts/
+.playwright-cli/
+.DS_Store

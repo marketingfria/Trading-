@@ -1,0 +1,6 @@
+{
+  "name": "Vértex — Agentes de Trading",
+  "description": "Plataforma de simulación, gestión y análisis con IA para agentes de trading algorítmico.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
