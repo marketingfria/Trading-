@@ -3,6 +3,15 @@
 **Paquete estable:** `com.tradinginteligente.paper`  
 **Modo operativo:** PAPER exclusivamente (sin dinero real, sin claves privadas de exchanges, sin servidor propio).
 
+## 0. Cómo descargar e instalar el APK desde GitHub (nuevo)
+
+El proyecto Android nativo real está ahora en **`android/`** (Kotlin + Chaquopy + Python 3.11 + SQLite ×3 + WorkManager), con compilación automática en **`.github/workflows/android-apk.yml`**.
+
+1. Haz *push* de este repositorio a GitHub.
+2. En tu repositorio de GitHub, abre la pestaña **Actions** → workflow **Build Android APK — Trading Inteligente**.
+3. Al finalizar en verde, baja a **Artifacts** y descarga **`TradingInteligente-v1.0.0-debug-apk`** (contiene `app-debug.apk`, listo para instalar en Android para pruebas).
+4. Para generar también el APK **Release firmado**, añade los 4 *Secrets* indicados en la sección 2.
+
 ## 1. Qué incluye este repositorio (listo y verificado)
 
 - Lógica de dominio 100% pura y sin dependencias externas bajo `src/domain/` (portable 1:1 a Python 3.11 y Kotlin).

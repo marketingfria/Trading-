@@ -1,0 +1,71 @@
+name: Build Android APK — Trading Inteligente
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    name: Compilar APK Android (Kotlin + Chaquopy + Python 3.11)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11 y ejecutar pruebas del motor local
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Probar motor Python 3.11 (SQLite ×3, recuperación, PAPER y Holdout)
+        run: python3 -m unittest android/test_ti_engine.py -v
+
+      - name: Configurar Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Compilar APK debug (instalable directamente en Android)
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Subir APK descargable (TradingInteligente-debug)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TradingInteligente-v1.0.0-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Compilar APK Release firmado (si configuraste los secretos de keystore)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        working-directory: android
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.jks
+            ANDROID_KEYSTORE_PATH=/tmp/release.jks gradle assembleRelease --no-daemon --stacktrace
+            rm -f /tmp/release.jks
+          else
+            echo "Sin secretos de firma configurados; se omite el APK release firmado."
+          fi
+
+      - name: Subir APK Release firmado (si se generó)
+        if: ${{ hashFiles('android/app/build/outputs/apk/release/app-release.apk') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: TradingInteligente-v1.0.0-release-signed-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
