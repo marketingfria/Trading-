@@ -12,11 +12,11 @@ android {
         applicationId = "com.tradinginteligente.paper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10000
+        versionCode = 10001
         versionName = "1.0.0"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
     }
 
