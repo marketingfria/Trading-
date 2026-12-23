@@ -317,6 +317,75 @@ class TestTiEnginePython(unittest.TestCase):
             conn.close()
             self.assertEqual(aud, 1)
 
+    def test_walk_forward_split_and_evidence_persistence(self):
+        import math
+        import ti_evaluation
+
+        # Build 300 deterministic oscillating closed candles (zero network)
+        interval_ms = 3_600_000
+        start = 1_700_000_000_000
+        candles = []
+        for i in range(300):
+            base = 40000.0 + (i * 15.0) + math.sin(i / 5.0) * 800.0
+            candles.append(
+                {
+                    "openTime": start + i * interval_ms,
+                    "closeTime": start + (i + 1) * interval_ms - 1,
+                    "open": base - 50.0,
+                    "high": base + 120.0,
+                    "low": base - 120.0,
+                    "close": base,
+                    "volume": 50.0,
+                }
+            )
+
+        splits = ti_evaluation.split_walk_forward(candles)
+        self.assertEqual(len(splits["in_sample"]), 180)
+        self.assertEqual(len(splits["out_of_sample"]), 60)
+        self.assertEqual(len(splits["holdout"]), 60)
+        self.assertLess(splits["in_sample"][-1]["openTime"], splits["out_of_sample"][0]["openTime"])
+        self.assertLess(splits["out_of_sample"][-1]["openTime"], splits["holdout"][0]["openTime"])
+
+        eval_res = ti_evaluation.evaluate_walk_forward(candles, fast=9, slow=21)
+        self.assertTrue(eval_res["holdoutLocked"])
+        self.assertIn(eval_res["strategyStatus"], ("testing", "rejected"))
+        self.assertEqual(eval_res["roundTripCostPct"], 0.3)
+        self.assertGreater(eval_res["splits"]["in_sample"]["trades"], 0)
+
+        # Ensure flat/choppy losing series is strictly REJECTED
+        flat = [
+            {
+                "openTime": start + i * interval_ms,
+                "closeTime": start + (i + 1) * interval_ms - 1,
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0 + (0.01 if i % 2 == 0 else -0.01),
+                "volume": 10.0,
+            }
+            for i in range(200)
+        ]
+        bad_res = ti_evaluation.evaluate_walk_forward(flat, fast=9, slow=21)
+        self.assertFalse(bad_res["passedGate"])
+        self.assertEqual(bad_res["strategyStatus"], "rejected")
+        self.assertEqual(bad_res["verdict"], "RECHAZADA")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.persist_walk_forward_evidence(tmp, "BTC/USDT", "1h", eval_res)
+            summary = json.loads(ti_engine.get_evidence_summary(tmp))
+            self.assertTrue(summary["hasEvidence"])
+            self.assertEqual(summary["evidenceCount"], 3)
+            self.assertEqual(summary["holdoutAuditCount"], 1)
+            self.assertTrue(summary["latestStrategy"]["holdoutLocked"])
+
+            report = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+            self.assertIn("[EVIDENCIAS WALK-FORWARD]", report)
+            self.assertIn("ema-cross-9-21", report)
+            self.assertIn("in_sample:", report)
+            self.assertIn("out_of_sample:", report)
+            self.assertIn("holdout:", report)
+
 
 if __name__ == "__main__":
     unittest.main()

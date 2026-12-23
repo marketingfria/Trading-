@@ -23,6 +23,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+import ti_evaluation
 import ti_indicators
 
 ALLOWED_PAIRS = {
@@ -1087,6 +1088,26 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
                 f"  * [{ex['status']}] {ex['kind']} ({ex['triggerSource']}) {ex['startedAt']}: {ex['summary']}"
             )
 
+    ev = json.loads(get_evidence_summary(base_dir))
+    lines.append("")
+    lines.append("[EVIDENCIAS WALK-FORWARD]")
+    if not ev.get("hasEvidence"):
+        lines.append("- Sin evaluaciones walk-forward ejecutadas aún.")
+    else:
+        st = ev["latestStrategy"]
+        lines.append(
+            f"- Estrategia: {st['id']} v{st['version']} | Estado: {st['status']} | Holdout bloqueado: {'SI' if st['holdoutLocked'] else 'NO'}"
+        )
+        lines.append(
+            f"- Registros: {ev['evidenceCount']} splits | Auditorías Holdout: {ev['holdoutAuditCount']}"
+        )
+        for sp_name in ("in_sample", "out_of_sample", "holdout"):
+            sp = ev["latestSplits"].get(sp_name)
+            if sp:
+                lines.append(
+                    f"  * {sp_name}: {sp['trades']} ops | neto {sp['netReturnPct']}% | PF {sp['profitFactor']} | DD {sp['maxDrawdownPct']}%"
+                )
+
     return "\n".join(lines)
 
 
@@ -1285,3 +1306,206 @@ def reset_paper_account(base_dir: str, initial_balance: float = 10000.0) -> str:
         sec_conn.close()
 
     return get_paper_summary(base_dir)
+
+
+def persist_walk_forward_evidence(
+    base_dir: str,
+    pair: str,
+    interval: str,
+    eval_result: dict[str, Any],
+) -> dict[str, Any]:
+    """Guarda la estrategia y sus 3 bloques (IS/OOS/Holdout) en evidence.db manteniendo Holdout bloqueado."""
+    now = _now_iso()
+    ev_conn = _open_db(base_dir, "evidence")
+    try:
+        config_json = json.dumps(
+            {
+                "pair": pair,
+                "interval": interval,
+                "fast": eval_result["fast"],
+                "slow": eval_result["slow"],
+                "roundTripCostPct": eval_result["roundTripCostPct"],
+                "verdict": eval_result["verdict"],
+                "reasons": eval_result["reasons"],
+            },
+            ensure_ascii=False,
+        )
+        ev_conn.execute(
+            """INSERT OR REPLACE INTO strategies
+               (id, version, name, status, holdout_locked, config_json, created_at)
+               VALUES (?, ?, ?, ?, 1, ?, ?)""",
+            (
+                eval_result["strategyId"],
+                eval_result["strategyVersion"],
+                eval_result["strategyName"],
+                eval_result["strategyStatus"],
+                config_json,
+                now,
+            ),
+        )
+        for split_name in ("in_sample", "out_of_sample", "holdout"):
+            metrics = dict(eval_result["splits"][split_name])
+            metrics["pair"] = pair
+            metrics["interval"] = interval
+            metrics["verdict"] = eval_result["verdict"]
+            ev_conn.execute(
+                """INSERT INTO evaluation_evidence
+                   (id, strategy_id, strategy_version, split, metrics_json, recorded_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    _make_id("ev"),
+                    eval_result["strategyId"],
+                    eval_result["strategyVersion"],
+                    split_name,
+                    json.dumps(metrics, ensure_ascii=False),
+                    now,
+                ),
+            )
+        ev_conn.execute(
+            """INSERT INTO holdout_audit
+               (id, strategy_id, strategy_version, split, action, blocked, detail, created_at)
+               VALUES (?, ?, ?, 'holdout', 'walk_forward_read_only', 0, ?, ?)""",
+            (
+                _make_id("ho"),
+                eval_result["strategyId"],
+                eval_result["strategyVersion"],
+                f"Holdout evaluado en solo lectura ({pair} {interval}); parámetros no ajustados.",
+                now,
+            ),
+        )
+        ev_conn.commit()
+    finally:
+        ev_conn.close()
+
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        sec_conn.execute(
+            """INSERT INTO audit_events (id, timestamp, category, severity, message, detail)
+               VALUES (?, ?, 'evaluation', ?, ?, ?)""",
+            (
+                _make_id("aud"),
+                now,
+                "info" if eval_result["passedGate"] else "warning",
+                f"Walk-forward {eval_result['strategyId']} ({pair} {interval}): {eval_result['verdict']}",
+                " | ".join(eval_result["reasons"]),
+            ),
+        )
+        sec_conn.commit()
+    finally:
+        sec_conn.close()
+
+    return eval_result
+
+
+def run_walk_forward_evaluation(base_dir: str, pair: str = "BTC/USDT", interval: str = "1h") -> str:
+    """Descarga hasta 500 velas cerradas públicas y ejecuta evaluación walk-forward persistida en evidence.db."""
+    if pair not in ALLOWED_PAIRS:
+        return json.dumps({"available": False, "error": "Par no permitido."}, ensure_ascii=False)
+    interval_ms_map = {"1h": 3_600_000, "4h": 14_400_000}
+    if interval not in interval_ms_map:
+        return json.dumps({"available": False, "error": "Usa temporalidad 1h o 4h."}, ensure_ascii=False)
+
+    symbol = ALLOWED_PAIRS[pair]
+    url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit=500"
+    now_ms = int(time.time() * 1000)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "TradingInteligente/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw_rows = json.loads(resp.read().decode("utf-8"))
+        candles = [
+            {
+                "openTime": r[0],
+                "open": float(r[1]),
+                "high": float(r[2]),
+                "low": float(r[3]),
+                "close": float(r[4]),
+                "volume": float(r[5]),
+                "closeTime": r[6],
+            }
+            for r in raw_rows
+        ]
+        filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms_map[interval])
+        eval_res = ti_evaluation.evaluate_walk_forward(
+            filtered["candles"],
+            fast=9,
+            slow=21,
+            commission_rate=COMMISSION_RATE,
+            slippage_rate=SLIPPAGE_RATE,
+        )
+        persist_walk_forward_evidence(base_dir, pair, interval, eval_res)
+        return json.dumps(
+            {
+                "available": True,
+                "pair": pair,
+                "interval": interval,
+                "closedCount": len(filtered["candles"]),
+                "gaps": filtered["gaps"],
+                "evaluation": eval_res,
+            },
+            ensure_ascii=False,
+        )
+    except Exception as exc:
+        return json.dumps(
+            {
+                "available": False,
+                "pair": pair,
+                "interval": interval,
+                "error": f"No se pudo evaluar ({type(exc).__name__}); sin datos antiguos.",
+            },
+            ensure_ascii=False,
+        )
+
+
+def get_evidence_summary(base_dir: str) -> str:
+    """Devuelve el resumen persistido de estrategias y últimos splits IS/OOS/Holdout desde evidence.db."""
+    ev_conn = _open_db(base_dir, "evidence")
+    try:
+        st_row = ev_conn.execute(
+            """SELECT id, version, name, status, holdout_locked, config_json, created_at
+               FROM strategies ORDER BY created_at DESC LIMIT 1"""
+        ).fetchone()
+        ev_count = ev_conn.execute("SELECT COUNT(*) FROM evaluation_evidence").fetchone()[0]
+        ho_count = ev_conn.execute("SELECT COUNT(*) FROM holdout_audit").fetchone()[0]
+
+        if not st_row:
+            return json.dumps(
+                {"hasEvidence": False, "evidenceCount": ev_count, "holdoutAuditCount": ho_count},
+                ensure_ascii=False,
+            )
+
+        sid, ver, name, status, locked, cfg_json, created_at = st_row
+        cfg = json.loads(cfg_json) if cfg_json else {}
+        latest_splits: dict[str, Any] = {}
+        for split_name in ("in_sample", "out_of_sample", "holdout"):
+            row = ev_conn.execute(
+                """SELECT metrics_json FROM evaluation_evidence
+                   WHERE strategy_id = ? AND strategy_version = ? AND split = ?
+                   ORDER BY recorded_at DESC LIMIT 1""",
+                (sid, ver, split_name),
+            ).fetchone()
+            if row:
+                latest_splits[split_name] = json.loads(row[0])
+
+        return json.dumps(
+            {
+                "hasEvidence": True,
+                "evidenceCount": ev_count,
+                "holdoutAuditCount": ho_count,
+                "latestStrategy": {
+                    "id": sid,
+                    "version": ver,
+                    "name": name,
+                    "status": status,
+                    "holdoutLocked": bool(locked),
+                    "pair": cfg.get("pair", "BTC/USDT"),
+                    "interval": cfg.get("interval", "1h"),
+                    "verdict": cfg.get("verdict", "RECHAZADA"),
+                    "reasons": cfg.get("reasons", []),
+                    "createdAt": created_at,
+                },
+                "latestSplits": latest_splits,
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        ev_conn.close()

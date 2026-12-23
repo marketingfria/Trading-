@@ -27,7 +27,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var agentsText: TextView
     private lateinit var paperText: TextView
     private lateinit var automationText: TextView
+    private lateinit var evidenceText: TextView
     private lateinit var marketBtn: Button
+    private lateinit var evalBtn: Button
     private lateinit var buyPaperBtn: Button
     private lateinit var sellPaperBtn: Button
     private lateinit var copyReportBtn: Button
@@ -107,6 +109,15 @@ class MainActivity : AppCompatActivity() {
             setTextIsSelectable(true)
         }
 
+        evidenceText = TextView(this).apply {
+            text = "EVIDENCIAS (evidence.db v2) · Sin evaluación aún"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+            setLineSpacing(6f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
         val pairRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -130,6 +141,7 @@ class MainActivity : AppCompatActivity() {
 
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
+        evalBtn = makeButton("Evaluar EMA 9/21 ($selectedPair · 1h)", "#6D28D9") { runWalkForwardEval() }
         val createPaperBtn = makeButton("Crear cartera PAPER (10.000 USDT)", "#059669") { createVirtualAccount() }
         buyPaperBtn = makeButton("Simular compra 500 USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
@@ -149,11 +161,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(14))
         root.addView(makeCard(listOf(paperText)))
         root.addView(makeSpacer(14))
+        root.addView(makeCard(listOf(evidenceText)))
+        root.addView(makeSpacer(14))
         root.addView(makeCard(listOf(automationText)))
         root.addView(makeSpacer(18))
         root.addView(diagBtn)
         root.addView(makeSpacer(10))
         root.addView(marketBtn)
+        root.addView(makeSpacer(10))
+        root.addView(evalBtn)
         root.addView(makeSpacer(10))
         root.addView(createPaperBtn)
         root.addView(makeSpacer(10))
@@ -176,6 +192,7 @@ class MainActivity : AppCompatActivity() {
         selectedPair = pair
         refreshPairButtons()
         marketBtn.text = "Analizar $selectedPair (4h · 1h · 15m · 5m)"
+        evalBtn.text = "Evaluar EMA 9/21 ($selectedPair · 1h)"
         buyPaperBtn.text = "Simular compra 500 USDT ($selectedPair)"
         sellPaperBtn.text = "Simular venta total ($selectedPair)"
     }
@@ -239,6 +256,7 @@ class MainActivity : AppCompatActivity() {
                 val report = JSONObject(mod.callAttr("initialize_and_diagnose", dbDir).toString())
                 val paper = JSONObject(mod.callAttr("get_paper_summary", dbDir).toString())
                 val auto = JSONObject(mod.callAttr("get_automation_summary", dbDir).toString())
+                val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
 
                 runOnUiThread {
                     val state = report.optString("state", "UNKNOWN")
@@ -279,6 +297,7 @@ class MainActivity : AppCompatActivity() {
                     agentsText.text = agLines.toString().trim()
 
                     renderPaperSummary(paper)
+                    renderEvidenceSummary(ev)
                     renderAutomationSummary(auto)
                 }
             } catch (err: Exception) {
@@ -479,6 +498,52 @@ class MainActivity : AppCompatActivity() {
             lines.append("  $summary\n")
         }
         automationText.text = lines.toString().trim()
+    }
+
+    private fun runWalkForwardEval() {
+        val pair = selectedPair
+        runOnUiThread {
+            evidenceText.text = "Evaluando EMA 9/21 en $pair (1h · 500 velas cerradas)..."
+        }
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val res = JSONObject(mod.callAttr("run_walk_forward_evaluation", dbDir, pair, "1h").toString())
+                val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
+                runOnUiThread {
+                    if (!res.optBoolean("available")) {
+                        evidenceText.text = "EVALUACIÓN NO DISPONIBLE ($pair)\n${res.optString("error")}"
+                        return@runOnUiThread
+                    }
+                    renderEvidenceSummary(ev)
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    evidenceText.text = "Error en walk-forward: ${err.message}"
+                }
+            }
+        }.start()
+    }
+
+    private fun renderEvidenceSummary(ev: JSONObject) {
+        if (!ev.optBoolean("hasEvidence")) {
+            evidenceText.text = "EVIDENCIAS (evidence.db v2)\nSin evaluaciones aún. Pulsa 'Evaluar EMA 9/21'."
+            return
+        }
+        val st = ev.getJSONObject("latestStrategy")
+        val splits = ev.getJSONObject("latestSplits")
+        val lines = StringBuilder()
+        lines.append("WALK-FORWARD · ${st.optString("id")} (${st.optString("pair")} ${st.optString("interval")})\n")
+        lines.append("Veredicto: ${st.optString("verdict")} · Estado: ${st.optString("status")}\n")
+        lines.append("Holdout bloqueado: ${if (st.optBoolean("holdoutLocked")) "SI" else "NO"} · Splits: ${ev.optInt("evidenceCount")}\n")
+        listOf("in_sample" to "IS", "out_of_sample" to "OOS", "holdout" to "HO").forEach { (key, label) ->
+            if (splits.has(key)) {
+                val s = splits.getJSONObject(key)
+                lines.append("• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}% · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}%\n")
+            }
+        }
+        evidenceText.text = lines.toString().trim()
     }
 
     private fun copyDiagnosticReport() {
