@@ -380,11 +380,22 @@ def initialize_and_diagnose(base_dir: str, recover_running: bool = True) -> str:
                 # Recover interrupted jobs/tasks from prior abrupt close only when requested
                 if recover_running:
                     rows = conn.execute(
-                        "SELECT id FROM job_executions WHERE status = 'running'"
+                        "SELECT id, started_at FROM job_executions WHERE status = 'running'"
                     ).fetchall()
                 else:
                     rows = []
-                for (run_id,) in rows:
+                now_dt = datetime.now(timezone.utc)
+                for run_id, started_at_str in rows:
+                    is_stale = True
+                    try:
+                        parsed = datetime.fromisoformat(started_at_str.replace("Z", "+00:00"))
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=timezone.utc)
+                        is_stale = (now_dt - parsed).total_seconds() >= 120
+                    except Exception:
+                        is_stale = True
+                    if not is_stale:
+                        continue
                     conn.execute(
                         "UPDATE job_executions SET status = 'interrupted', finished_at = ?, summary = ? WHERE id = ?",
                         (now, "Interrumpida tras cierre o reinicio.", run_id),
@@ -756,7 +767,9 @@ def execute_paper_sell_cycle(
         slippage = gross * SLIPPAGE_RATE
         net_credit = gross - fee - slippage
         fill_price = float(ref_price) * (1.0 - SLIPPAGE_RATE)
-        leg_realized_pnl = (float(ref_price) - avg_entry) * sell_qty - fee - slippage
+        # Include pro-rata entry costs (commission + slippage) so net realized PnL equals exact cash delta
+        entry_costs = avg_entry * sell_qty * (COMMISSION_RATE + SLIPPAGE_RATE)
+        leg_realized_pnl = (float(ref_price) - avg_entry) * sell_qty - entry_costs - fee - slippage
         now = _now_iso()
 
         intent_id = _make_id("int")

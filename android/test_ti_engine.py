@@ -130,27 +130,33 @@ class TestTiEnginePython(unittest.TestCase):
             # Buy 500 USDT at 50000 => 0.01 BTC, buy costs = 0.75, cash = 1499.25
             ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0)
 
-            # Partial sell: 0.004 BTC at 55000 => gross 220, exit costs 0.33, net +219.67
+            # Partial sell: 0.004 BTC at 55000 => price PnL +20.00, entry costs 0.30, exit costs 0.33 => net +19.37
             after_partial = json.loads(
                 ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0, quantity=0.004)
             )
             self.assertEqual(after_partial["availableCash"], 1718.92)
             self.assertEqual(len(after_partial["openPositions"]), 1)
             self.assertAlmostEqual(after_partial["openPositions"][0]["quantity"], 0.006, places=8)
-            self.assertAlmostEqual(after_partial["realizedPnlTotal"], 19.67, places=4)
+            self.assertAlmostEqual(after_partial["realizedPnlTotal"], 19.37, places=4)
             self.assertTrue(after_partial["invariant"]["balanced"])
 
             # Over-sell MUST be rejected without mutating DB
             with self.assertRaises(ValueError):
                 ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0, quantity=0.01)
 
-            # Full close remaining 0.006 BTC at 52000 => gross 312, exit costs 0.468, net +311.532
+            # Full close remaining 0.006 BTC at 52000 => price PnL +12.00, entry costs 0.45, exit costs 0.468 => net +11.082
+            # Total net realized PnL = 19.37 + 11.082 = 30.452 == final cash (2030.452) - initial (2000.0)
             after_close = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 52000.0))
             self.assertEqual(len(after_close["openPositions"]), 0)
             self.assertEqual(after_close["closedPositionsCount"], 1)
             self.assertEqual(after_close["fillsCount"], 3)
             self.assertAlmostEqual(after_close["availableCash"], 2030.45, places=2)
-            self.assertAlmostEqual(after_close["realizedPnlTotal"], 31.202, places=4)
+            self.assertAlmostEqual(after_close["realizedPnlTotal"], 30.452, places=4)
+            self.assertAlmostEqual(
+                after_close["realizedPnlTotal"],
+                after_close["availableCash"] - after_close["initialBalance"],
+                places=2,
+            )
             self.assertTrue(after_close["invariant"]["balanced"])
             self.assertEqual(after_close["invariant"]["difference"], 0.0)
 
@@ -209,6 +215,42 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertIn("SOL/USDT", report)
             self.assertIn("[AUTOMATIZACIÓN WORKMANAGER]", report)
             self.assertIn("completed", report)
+
+    def test_same_price_round_trip_pnl_matches_costs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "RoundTrip", 10000.0)
+            # Match exact 2-cycle 22-fill report: 19 buys -> close, then 1 buy -> close
+            for _ in range(19):
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 46923.99)
+            ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 46923.99)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 46923.99)
+            closed = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 46923.99))
+            self.assertEqual(closed["fillsCount"], 22)
+            self.assertEqual(closed["closedPositionsCount"], 2)
+            self.assertEqual(closed["availableCash"], 9970.0)
+            self.assertEqual(closed["totalCosts"], 30.0)
+            self.assertEqual(closed["realizedPnlTotal"], -30.0)
+            self.assertTrue(closed["invariant"]["balanced"])
+            self.assertEqual(closed["invariant"]["difference"], 0.0)
+
+    def test_fresh_running_job_not_interrupted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            sec_path = os.path.join(tmp, "security.db")
+            conn = sqlite3.connect(sec_path)
+            conn.execute(
+                """INSERT INTO job_executions
+                   (id, job_id, kind, trigger_source, status, started_at, summary)
+                   VALUES ('run-fresh', 'job-lightweight-check', 'lightweight_check', 'workmanager', 'running', ?, 'En curso')""",
+                (ti_engine._now_iso(),),
+            )
+            conn.commit()
+            conn.close()
+
+            diag = json.loads(ti_engine.initialize_and_diagnose(tmp))
+            self.assertEqual(diag["state"], "READY")
+            self.assertEqual(diag["interruptedRecovered"], 0)
 
 
 if __name__ == "__main__":
