@@ -21,4 +21,6 @@ data/
 *.log
 .playwright-artifacts/
 .playwright-cli/
+__pycache__/
+*.pyc
 .DS_Store

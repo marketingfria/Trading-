@@ -1,6 +1,6 @@
 # Arquitectura Oficial — Trading Inteligente (Agentes y Aplicación Completa)
 
-**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10005`)
+**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10006`)
 **Plataforma:** Android nativo (Kotlin + Chaquopy + Python 3.11 + SQLite ×3 + WorkManager), con soporte de 32 bits (`armeabi-v7a`, verificado en Infinix X6525B · Android 13) y 64 bits (`arm64-v8a`, `x86_64`).
 **Regla fundamental:** **Modo `PAPER` exclusivamente.** Sin dinero real, sin claves privadas de exchanges, sin ejecución de órdenes reales (`allowsRealOrders = false`) y sin dependencia de servidor remoto para la lógica principal.
 
@@ -92,6 +92,19 @@ intención (paper_intents)
   - Exportación de reporte de diagnóstico al portapapeles.
 
 - **Siguientes evoluciones naturales (cuando decidas avanzar):**
-  1. **Evaluador walk-forward (`IS / OOS / Holdout`) en Python 3.11 dentro de Android** para probar estrategias con métricas reales (expectativa, drawdown, profit factor, coste) y registrar evidencias en `evidence.db`.
+  1. **Evaluador walk-forward (`IS / OOS / Holdout`) en Python 3.11 dentro de Android** *(implementado en `versionCode 10006`)*: seguir ampliando estrategias y métricas en `evidence.db`.
   2. **Copia de seguridad local verificada / exportable** con checksums SHA-256 (y cifrado si se añade soporte).
   3. **Interfaz visual mejorada en Android** (tarjetas plegables, badges de estado, gráfico sencillo de velas/EMA).
+
+---
+
+## 5. Regla obligatoria antes de cada push
+
+Antes de abrir el botón de GitHub para cualquier push, se debe ejecutar y confirmar **en verde**:
+1. `npm run lint` (`tsc --noEmit` sin errores).
+2. `npm test` (suite F1–F7 completa en verde).
+3. `npm run build` (compilación frontend limpia).
+4. `python3 -m py_compile` y `python3 -m unittest android/test_ti_engine.py -v` (motor Android Python 3.11 en verde, limpiando `__pycache__`).
+5. Verificar que `android-scaffold/release-manifest.json` y `docs/ANDROID_RELEASE_GUIDE.md` existan y que no haya `.db`, `.tibak`, `.jks` ni `.keystore` rastreados.
+
+*(Nota: la compilación final del `.apk` y el estado remoto de GitHub Actions no son accesibles directamente desde este entorno; tras el push, el usuario confirma el check verde en GitHub o pega cualquier error de Actions para corregirlo.)*
