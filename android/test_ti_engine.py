@@ -252,6 +252,71 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertEqual(diag["state"], "READY")
             self.assertEqual(diag["interruptedRecovered"], 0)
 
+    def test_multitimeframe_alignment_and_six_agents(self):
+        self.assertEqual(
+            ti_engine.evaluate_multitimeframe_alignment({"1h": "BULLISH", "15m": "BULLISH", "5m": "BULLISH"}),
+            "ALIGNED_BULLISH",
+        )
+        self.assertEqual(
+            ti_engine.evaluate_multitimeframe_alignment({"1h": "BEARISH", "15m": "BEARISH", "5m": "BEARISH"}),
+            "ALIGNED_BEARISH",
+        )
+        self.assertEqual(
+            ti_engine.evaluate_multitimeframe_alignment({"1h": "BULLISH", "15m": "BULLISH", "5m": "RANGING"}),
+            "PARTIAL_BULLISH",
+        )
+        self.assertEqual(
+            ti_engine.evaluate_multitimeframe_alignment({"1h": "BULLISH", "15m": "RANGING", "5m": "BEARISH"}),
+            "MIXED",
+        )
+        self.assertEqual(
+            ti_engine.evaluate_multitimeframe_alignment({"1h": "UNKNOWN", "15m": "BULLISH", "5m": "BULLISH"}),
+            "UNKNOWN",
+        )
+
+        self.assertEqual(
+            ti_engine.evaluate_multitimeframe_alignment({"4h": "BULLISH", "1h": "BULLISH", "15m": "BULLISH", "5m": "BULLISH"}),
+            "ALIGNED_BULLISH",
+        )
+        self.assertEqual(
+            ti_engine.evaluate_multitimeframe_alignment({"4h": "BEARISH", "1h": "BEARISH", "15m": "RANGING", "5m": "BULLISH"}),
+            "PARTIAL_BEARISH",
+        )
+        mock_tf = {
+            "4h": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"atr14": 900.0}},
+            "1h": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"atr14": 450.0}},
+            "15m": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"rsi14": 60.2, "ema20": 49900.0, "ema50": 49600.0, "atr14": 300.0}},
+            "5m": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"atr14": 120.0}},
+        }
+        sup = ti_engine.build_live_six_agent_report("BTC/USDT", mock_tf)
+        self.assertEqual(sup["alignment"], "ALIGNED_BULLISH")
+        self.assertIn("4h=BULLISH", sup["agents"][2]["detail"])
+        self.assertIn("1h=BULLISH", sup["agents"][2]["detail"])
+        self.assertEqual(sup["decision"], "WAIT")
+        self.assertEqual(sup["execution"], "NOT_AUTHORIZED")
+        self.assertFalse(sup["canExecuteRealOrders"])
+        self.assertEqual(len(sup["agents"]), 6)
+        self.assertTrue(sup["costEdgeOk"])  # ATR 0.60% >= 1.5 * 0.30%
+
+    def test_reset_paper_account_clears_history_and_audits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "Old", 10000.0)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0)
+            ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 50000.0)
+
+            reset = json.loads(ti_engine.reset_paper_account(tmp, 10000.0))
+            self.assertEqual(reset["availableCash"], 10000.0)
+            self.assertEqual(reset["fillsCount"], 0)
+            self.assertEqual(reset["closedPositionsCount"], 0)
+            self.assertEqual(reset["realizedPnlTotal"], 0.0)
+            self.assertTrue(reset["invariant"]["balanced"])
+
+            conn = sqlite3.connect(os.path.join(tmp, "security.db"))
+            aud = conn.execute("SELECT COUNT(*) FROM audit_events WHERE category = 'paper'").fetchone()[0]
+            conn.close()
+            self.assertEqual(aud, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

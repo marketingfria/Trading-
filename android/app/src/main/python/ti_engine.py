@@ -1088,3 +1088,200 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
             )
 
     return "\n".join(lines)
+
+
+def evaluate_multitimeframe_alignment(biases: dict[str, str]) -> str:
+    """Determina si 4h, 1h, 15m y 5m coinciden (4h+1h definen el contexto macro)."""
+    tfs = [tf for tf in ("4h", "1h", "15m", "5m") if tf in biases] if "4h" in biases else ["1h", "15m", "5m"]
+    vals = [biases.get(tf, "UNKNOWN") for tf in tfs]
+    if any(v == "UNKNOWN" for v in vals):
+        return "UNKNOWN"
+    if all(v == "BULLISH" for v in vals):
+        return "ALIGNED_BULLISH"
+    if all(v == "BEARISH" for v in vals):
+        return "ALIGNED_BEARISH"
+    if vals[0] == vals[1] and vals[0] in ("BULLISH", "BEARISH"):
+        return f"PARTIAL_{vals[0]}"
+    return "MIXED"
+
+
+def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Evalúa los 6 agentes independientes con datos cerrados multitemporales (4h/1h/15m/5m, fail-closed)."""
+    tfs = [tf for tf in ("4h", "1h", "15m", "5m") if tf in tf_results]
+    if not tfs:
+        tfs = ["4h", "1h", "15m", "5m"]
+
+    all_fresh = all(
+        tf_results.get(tf, {}).get("freshnessOk", False)
+        and tf_results.get(tf, {}).get("integrityOk", False)
+        for tf in tfs
+    )
+    biases = {tf: tf_results.get(tf, {}).get("bias", "UNKNOWN") for tf in tfs}
+    alignment = evaluate_multitimeframe_alignment(biases)
+
+    ref_15m = tf_results.get("15m", {})
+    last_close = ref_15m.get("lastClose") or tf_results.get("1h", {}).get("lastClose")
+    atr14 = (ref_15m.get("indicators") or {}).get("atr14")
+    round_trip_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2 * 100, 3)  # 0.300%
+    atr_pct = round((atr14 / last_close) * 100, 3) if (atr14 and last_close and last_close > 0) else None
+    cost_edge_ok = (atr_pct is not None) and (atr_pct >= round_trip_cost_pct * 1.5)
+
+    gaps_total = sum(int(tf_results.get(tf, {}).get("gaps", 0)) for tf in tfs)
+    tf_label = "/".join(tfs)
+    mercado_detail = (
+        f"{tf_label} frescos · huecos: {gaps_total}."
+        if all_fresh
+        else f"Calidad parcial o atraso ({tf_label}) · huecos: {gaps_total}."
+    )
+    ind_15m = ref_15m.get("indicators") or {}
+    tecnico_detail = (
+        f"15m {biases.get('15m', 'UNKNOWN')} · RSI14 {ind_15m.get('rsi14')} · EMA20 {ind_15m.get('ema20')} · EMA50 {ind_15m.get('ema50')}."
+    )
+    mtf_parts = " · ".join(f"{tf}={biases[tf]}" for tf in tfs)
+    mtf_detail = f"{mtf_parts} → {alignment}."
+    oportunidades_detail = "Sin señal operable: estrategias deshabilitadas (Holdout bloqueado)."
+    riesgo_detail = (
+        f"ATR14 {atr_pct}% vs coste ida/vuelta {round_trip_cost_pct}% ({'OK' if cost_edge_ok else 'ESTRECHO'})."
+        if atr_pct is not None
+        else f"ATR14 no disponible · coste ida/vuelta {round_trip_cost_pct}%."
+    )
+    supervisor_detail = "WAIT / NOT_AUTHORIZED (ninguna estrategia aprobada en Holdout)."
+
+    return {
+        "pair": pair,
+        "executedAt": _now_iso(),
+        "contractVersion": CONTRACT_VERSION,
+        "mode": "PAPER",
+        "alignment": alignment,
+        "lastClose": last_close,
+        "atrPct": atr_pct,
+        "roundTripCostPct": round_trip_cost_pct,
+        "costEdgeOk": cost_edge_ok,
+        "decision": "WAIT",
+        "strategy": "DISABLED",
+        "execution": "NOT_AUTHORIZED",
+        "canExecuteRealOrders": False,
+        "agents": [
+            {"id": "mercado", "ok": all_fresh, "detail": mercado_detail},
+            {"id": "tecnico", "ok": biases.get("15m", "UNKNOWN") != "UNKNOWN", "detail": tecnico_detail},
+            {"id": "multitemporal", "ok": alignment in ("ALIGNED_BULLISH", "ALIGNED_BEARISH"), "detail": mtf_detail},
+            {"id": "oportunidades", "ok": True, "detail": oportunidades_detail},
+            {"id": "riesgo", "ok": cost_edge_ok, "detail": riesgo_detail},
+            {"id": "supervisor", "ok": True, "detail": supervisor_detail},
+        ],
+    }
+
+
+def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
+    """Consulta pública de solo lectura en 4h, 1h, 15m y 5m y evalúa los 6 agentes independientes."""
+    if pair not in ALLOWED_PAIRS:
+        return json.dumps({"available": False, "error": "Par no permitido.", "decision": "WAIT"})
+
+    intervals = [("4h", 14_400_000), ("1h", 3_600_000), ("15m", 900_000), ("5m", 300_000)]
+    symbol = ALLOWED_PAIRS[pair]
+    now_ms = int(time.time() * 1000)
+    tf_results: dict[str, dict[str, Any]] = {}
+
+    try:
+        for interval, interval_ms in intervals:
+            url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit=100"
+            req = urllib.request.Request(url, headers={"User-Agent": "TradingInteligente/1.0"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                raw_rows = json.loads(resp.read().decode("utf-8"))
+            candles = [
+                {
+                    "openTime": r[0],
+                    "open": float(r[1]),
+                    "high": float(r[2]),
+                    "low": float(r[3]),
+                    "close": float(r[4]),
+                    "volume": float(r[5]),
+                    "closeTime": r[6],
+                }
+                for r in raw_rows
+            ]
+            filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms)
+            tech = ti_indicators.analyze_technicals(filtered["candles"])
+            tf_results[interval] = {
+                "closedCount": len(filtered["candles"]),
+                "freshnessOk": filtered["freshnessOk"],
+                "integrityOk": filtered["integrityOk"],
+                "gaps": filtered["gaps"],
+                "lastClose": tech["lastClose"],
+                "bias": tech["bias"],
+                "indicators": tech["indicators"],
+            }
+
+        supervisor = build_live_six_agent_report(pair, tf_results)
+        return json.dumps(
+            {
+                "available": True,
+                "pair": pair,
+                "lastClose": supervisor["lastClose"],
+                "alignment": supervisor["alignment"],
+                "timeframes": tf_results,
+                "supervisor": supervisor,
+                "decision": "WAIT",
+                "execution": "NOT_AUTHORIZED",
+            },
+            ensure_ascii=False,
+        )
+    except Exception as exc:
+        return json.dumps(
+            {
+                "available": False,
+                "pair": pair,
+                "decision": "WAIT",
+                "execution": "NOT_AUTHORIZED",
+                "error": f"Sin conexión pública multitemporal ({type(exc).__name__}); no se usan datos antiguos.",
+            },
+            ensure_ascii=False,
+        )
+
+
+def reset_paper_account(base_dir: str, initial_balance: float = 10000.0) -> str:
+    """Reinicia la simulación PAPER desde cero (solo virtual, nunca dinero real) y audita el evento."""
+    if initial_balance <= 0:
+        raise ValueError("El saldo inicial virtual debe ser mayor que cero.")
+
+    conn = _open_db(base_dir, "paper")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM paper_fills")
+        conn.execute("DELETE FROM paper_orders")
+        conn.execute("DELETE FROM paper_intents")
+        conn.execute("DELETE FROM paper_positions")
+        conn.execute("DELETE FROM paper_ledger")
+        conn.execute("DELETE FROM paper_accounts")
+
+        now = _now_iso()
+        acc_id = _make_id("acc")
+        conn.execute(
+            """INSERT INTO paper_accounts
+               (id, name, base_currency, initial_balance, virtual_deposits, available_cash, created_at, updated_at)
+               VALUES (?, 'Cartera PAPER Android', 'USDT', ?, 0, ?, ?, ?)""",
+            (acc_id, float(initial_balance), float(initial_balance), now, now),
+        )
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        now = _now_iso()
+        sec_conn.execute(
+            """INSERT INTO audit_events (id, timestamp, category, severity, message, detail)
+               VALUES (?, ?, 'paper', 'info', 'Reinicio manual de cartera PAPER', ?)""",
+            (_make_id("aud"), now, f"Nuevo saldo virtual inicial: {initial_balance:.2f} USDT."),
+        )
+        sec_conn.commit()
+    finally:
+        sec_conn.close()
+
+    return get_paper_summary(base_dir)

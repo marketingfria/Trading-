@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -128,10 +129,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
-        marketBtn = makeButton("Analizar $selectedPair (velas cerradas)", "#1D4ED8") { runLiveAnalysis() }
+        marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
         val createPaperBtn = makeButton("Crear cartera PAPER (10.000 USDT)", "#059669") { createVirtualAccount() }
         buyPaperBtn = makeButton("Simular compra 500 USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
+        val resetPaperBtn = makeButton("Reiniciar cartera PAPER (10.000 USDT)", "#7C2D12") { confirmResetPaper() }
         val lightJobBtn = makeButton("Ejecutar comprobación ligera (WorkManager)", "#475569") { runLightweightCheck() }
         copyReportBtn = makeButton("Copiar resultados para revisar", "#0E7490") { copyDiagnosticReport() }
 
@@ -159,6 +161,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(10))
         root.addView(sellPaperBtn)
         root.addView(makeSpacer(10))
+        root.addView(resetPaperBtn)
+        root.addView(makeSpacer(10))
         root.addView(lightJobBtn)
 
         val scroll = ScrollView(this).apply { addView(root) }
@@ -171,7 +175,7 @@ class MainActivity : AppCompatActivity() {
     private fun selectPair(pair: String) {
         selectedPair = pair
         refreshPairButtons()
-        marketBtn.text = "Analizar $selectedPair (velas cerradas)"
+        marketBtn.text = "Analizar $selectedPair (4h · 1h · 15m · 5m)"
         buyPaperBtn.text = "Simular compra 500 USDT ($selectedPair)"
         sellPaperBtn.text = "Simular venta total ($selectedPair)"
     }
@@ -290,13 +294,13 @@ class MainActivity : AppCompatActivity() {
     private fun runLiveAnalysis() {
         val pair = selectedPair
         runOnUiThread {
-            agentsText.text = "Consultando velas cerradas públicas $pair (15m)..."
+            agentsText.text = "Consultando velas cerradas $pair (4h · 1h · 15m · 5m) y 6 agentes..."
         }
         Thread {
             try {
                 val res = JSONObject(
                     ensurePython().getModule("ti_engine")
-                        .callAttr("run_live_market_analysis", pair, "15m")
+                        .callAttr("run_multitimeframe_analysis", pair)
                         .toString()
                 )
                 runOnUiThread {
@@ -310,12 +314,25 @@ class MainActivity : AppCompatActivity() {
                     if (price > 0.0) {
                         lastLivePrices[pair] = price
                     }
-                    val ind = res.getJSONObject("indicators")
+                    val tfs = res.getJSONObject("timeframes")
+                    val sup = res.getJSONObject("supervisor")
+                    val agents = sup.getJSONArray("agents")
+
                     val reportText = buildString {
-                        append("$pair · 15m (VELAS CERRADAS: ${res.optInt("closedCount")})\n")
-                        append("CIERRE: $price USDT · SESGO: ${res.optString("bias")}\n")
-                        append("RSI14: ${ind.opt("rsi14")} · EMA20: ${ind.opt("ema20")} · EMA50: ${ind.opt("ema50")}\n")
-                        append("FRESCURA: ${if (res.optBoolean("freshnessOk")) "OK" else "AVISO"} · HUECOS: ${res.optInt("gaps")}\n")
+                        append("$pair · MULTITEMPORAL (${res.optString("alignment")})\n")
+                        append("CIERRE 15m: $price USDT\n")
+                        listOf("4h", "1h", "15m", "5m").forEach { tf ->
+                            val o = tfs.getJSONObject(tf)
+                            val ind = o.getJSONObject("indicators")
+                            val emaNote = if (tf == "4h" || tf == "1h") " · E20 ${ind.opt("ema20")} / E50 ${ind.opt("ema50")}" else ""
+                            append("[$tf] ${o.optString("bias")} · velas ${o.optInt("closedCount")} · RSI ${ind.opt("rsi14")}$emaNote · huecos ${o.optInt("gaps")}\n")
+                        }
+                        append("\n6 AGENTES INDEPENDIENTES:\n")
+                        for (i in 0 until agents.length()) {
+                            val a = agents.getJSONObject(i)
+                            val flag = if (a.optBoolean("ok")) "OK" else "AVISO"
+                            append("• ${a.optString("id")} [$flag]: ${a.optString("detail")}\n")
+                        }
                         append("DECISIÓN: ${res.optString("decision")} (${res.optString("execution")})")
                     }
                     lastLiveAnalysisReport = reportText
@@ -384,6 +401,33 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { renderPaperSummary(res) }
             } catch (err: Exception) {
                 runOnUiThread { paperText.text = "Venta bloqueada: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun confirmResetPaper() {
+        AlertDialog.Builder(this)
+            .setTitle("Reiniciar cartera PAPER")
+            .setMessage("Se borrarán las operaciones virtuales simuladas y se creará una cartera nueva de 10.000 USDT virtuales. ¿Continuar?")
+            .setPositiveButton("Sí, reiniciar") { _, _ -> resetVirtualAccount() }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun resetVirtualAccount() {
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("reset_paper_account", dbDirPath(), 10000.0)
+                        .toString()
+                )
+                runOnUiThread {
+                    renderPaperSummary(res)
+                    Toast.makeText(this, "Cartera PAPER reiniciada a 10.000 USDT.", Toast.LENGTH_SHORT).show()
+                }
+            } catch (err: Exception) {
+                runOnUiThread { paperText.text = "Error reiniciando PAPER: ${err.message}" }
             }
         }.start()
     }
