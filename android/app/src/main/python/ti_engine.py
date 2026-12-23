@@ -1211,6 +1211,32 @@ def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]
     }
 
 
+def build_chart_series(candles: list[dict[str, Any]], max_bars: int = 48) -> dict[str, Any]:
+    """Genera las últimas velas cerradas y series alineadas EMA20/EMA50 para el gráfico nativo Android."""
+    if not candles:
+        return {"candles": [], "ema20": [], "ema50": []}
+    closes = [float(c["close"]) for c in candles]
+    e20_raw = ti_indicators.ema_series(closes, 20)
+    e50_raw = ti_indicators.ema_series(closes, 50)
+    # Pad leading values with None so indices match candles 1:1
+    e20_full: list[float | None] = [None] * (len(candles) - len(e20_raw)) + [round(x, 4) for x in e20_raw]
+    e50_full: list[float | None] = [None] * (len(candles) - len(e50_raw)) + [round(x, 4) for x in e50_raw]
+    start = max(0, len(candles) - max_bars)
+    return {
+        "candles": [
+            {
+                "o": round(float(c["open"]), 4),
+                "h": round(float(c["high"]), 4),
+                "l": round(float(c["low"]), 4),
+                "c": round(float(c["close"]), 4),
+            }
+            for c in candles[start:]
+        ],
+        "ema20": e20_full[start:],
+        "ema50": e50_full[start:],
+    }
+
+
 def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
     """Consulta pública de solo lectura en 4h, 1h, 15m y 5m y evalúa los 6 agentes independientes."""
     if pair not in ALLOWED_PAIRS:
@@ -1220,6 +1246,7 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
     symbol = ALLOWED_PAIRS[pair]
     now_ms = int(time.time() * 1000)
     tf_results: dict[str, dict[str, Any]] = {}
+    chart_payload: dict[str, Any] = {"candles": [], "ema20": [], "ema50": []}
 
     try:
         for interval, interval_ms in intervals:
@@ -1241,6 +1268,8 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
             ]
             filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms)
             tech = ti_indicators.analyze_technicals(filtered["candles"])
+            if interval == "15m":
+                chart_payload = build_chart_series(filtered["candles"], max_bars=48)
             tf_results[interval] = {
                 "closedCount": len(filtered["candles"]),
                 "freshnessOk": filtered["freshnessOk"],
@@ -1259,6 +1288,7 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
                 "lastClose": supervisor["lastClose"],
                 "alignment": supervisor["alignment"],
                 "timeframes": tf_results,
+                "chart": chart_payload,
                 "supervisor": supervisor,
                 "decision": "WAIT",
                 "execution": "NOT_AUTHORIZED",

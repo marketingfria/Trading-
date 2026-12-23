@@ -1,0 +1,327 @@
+package com.tradinginteligente.paper
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.util.TypedValue
+import android.view.View
+import org.json.JSONObject
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+class CandleChartView(context: Context) : View(context) {
+
+    private data class Candle(val o: Double, val h: Double, val l: Double, val c: Double)
+
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float): Float = v * density
+    private fun sp(v: Float): Float = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_SP,
+        v,
+        resources.displayMetrics,
+    )
+
+    private var pairLabel: String = "BTC/USDT"
+    private var candles: List<Candle> = emptyList()
+    private var ema20: List<Double?> = emptyList()
+    private var ema50: List<Double?> = emptyList()
+
+    private val bgRect = RectF()
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E2E8F0")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F1F5F9")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
+    private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#0F172A")
+        textSize = sp(11.5f)
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#64748B")
+        textSize = sp(9.5f)
+        typeface = Typeface.MONOSPACE
+    }
+    private val legendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(10f)
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#64748B")
+        textSize = sp(11.5f)
+        textAlign = Paint.Align.CENTER
+    }
+    private val bullPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#059669")
+        style = Paint.Style.FILL
+        strokeWidth = dp(1.25f)
+    }
+    private val bearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#DC2626")
+        style = Paint.Style.FILL
+        strokeWidth = dp(1.25f)
+    }
+    private val ema20Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2563EB")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.6f)
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val ema50Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#D97706")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.6f)
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val lastLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#0F172A")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(0.9f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(3f)), 0f)
+    }
+    private val lastBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#0F172A")
+        style = Paint.Style.FILL
+    }
+    private val lastBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = sp(9f)
+        typeface = Typeface.MONOSPACE
+        textAlign = Paint.Align.CENTER
+    }
+    private val ema20Path = Path()
+    private val ema50Path = Path()
+    private val badgeRect = RectF()
+
+    fun setData(pair: String, chartJson: JSONObject?) {
+        pairLabel = pair
+        if (chartJson == null) {
+            candles = emptyList()
+            ema20 = emptyList()
+            ema50 = emptyList()
+            invalidate()
+            return
+        }
+        val cArr = chartJson.optJSONArray("candles")
+        val e20Arr = chartJson.optJSONArray("ema20")
+        val e50Arr = chartJson.optJSONArray("ema50")
+        val parsedCandles = mutableListOf<Candle>()
+        val parsedE20 = mutableListOf<Double?>()
+        val parsedE50 = mutableListOf<Double?>()
+
+        if (cArr != null) {
+            for (i in 0 until cArr.length()) {
+                val obj = cArr.optJSONObject(i) ?: continue
+                parsedCandles.add(
+                    Candle(
+                        o = obj.optDouble("o", 0.0),
+                        h = obj.optDouble("h", 0.0),
+                        l = obj.optDouble("l", 0.0),
+                        c = obj.optDouble("c", 0.0),
+                    )
+                )
+                val v20 = if (e20Arr != null && i < e20Arr.length() && !e20Arr.isNull(i)) {
+                    e20Arr.optDouble(i)
+                } else {
+                    null
+                }
+                val v50 = if (e50Arr != null && i < e50Arr.length() && !e50Arr.isNull(i)) {
+                    e50Arr.optDouble(i)
+                } else {
+                    null
+                }
+                parsedE20.add(if (v20 != null && v20.isFinite()) v20 else null)
+                parsedE50.add(if (v50 != null && v50.isFinite()) v50 else null)
+            }
+        }
+        candles = parsedCandles
+        ema20 = parsedE20
+        ema50 = parsedE50
+        invalidate()
+    }
+
+    private fun formatPrice(value: Double): String {
+        return if (value >= 100.0) {
+            String.format(Locale.US, "%.2f", value)
+        } else {
+            String.format(Locale.US, "%.3f", value)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val pad = dp(12f)
+        val inset = dp(0.75f)
+        bgRect.set(inset, inset, w - inset, h - inset)
+        canvas.drawRoundRect(bgRect, dp(10f), dp(10f), bgPaint)
+        canvas.drawRoundRect(bgRect, dp(10f), dp(10f), borderPaint)
+
+        val headerY = pad + dp(10f)
+        val titleText = if (candles.isEmpty()) {
+            "$pairLabel · 15m"
+        } else {
+            "$pairLabel · 15m · últimas ${candles.size} velas cerradas"
+        }
+        canvas.drawText(titleText, pad, headerY, headerPaint)
+
+        // Legend top-right
+        val e50Label = "EMA50"
+        val e20Label = "EMA20"
+        val e50W = legendPaint.measureText(e50Label)
+        val e20W = legendPaint.measureText(e20Label)
+        legendPaint.color = ema50Paint.color
+        canvas.drawText(e50Label, w - pad - e50W, headerY, legendPaint)
+        legendPaint.color = ema20Paint.color
+        canvas.drawText(e20Label, w - pad - e50W - dp(10f) - e20W, headerY, legendPaint)
+
+        if (candles.isEmpty()) {
+            canvas.drawText(
+                "Sin velas aún. Pulsa «Analizar» para ver el gráfico.",
+                w / 2f,
+                h / 2f + dp(8f),
+                emptyPaint,
+            )
+            return
+        }
+
+        var minPrice = Double.POSITIVE_INFINITY
+        var maxPrice = Double.NEGATIVE_INFINITY
+        candles.forEach {
+            if (it.l < minPrice) minPrice = it.l
+            if (it.h > maxPrice) maxPrice = it.h
+        }
+        ema20.forEach { v ->
+            if (v != null) {
+                if (v < minPrice) minPrice = v
+                if (v > maxPrice) maxPrice = v
+            }
+        }
+        ema50.forEach { v ->
+            if (v != null) {
+                if (v < minPrice) minPrice = v
+                if (v > maxPrice) maxPrice = v
+            }
+        }
+        if (!minPrice.isFinite() || !maxPrice.isFinite()) return
+
+        var span = maxPrice - minPrice
+        if (span <= 0.0) {
+            span = max(abs(maxPrice) * 0.01, 1.0)
+            minPrice -= span * 0.5
+            maxPrice += span * 0.5
+        } else {
+            val margin = span * 0.08
+            minPrice -= margin
+            maxPrice += margin
+            span = maxPrice - minPrice
+        }
+
+        val axisLabelWidth = dp(58f)
+        val plotLeft = pad
+        val plotRight = w - pad - axisLabelWidth
+        val plotTop = headerY + dp(14f)
+        val plotBottom = h - pad - dp(4f)
+        val plotW = max(1f, plotRight - plotLeft)
+        val plotH = max(1f, plotBottom - plotTop)
+
+        fun yFor(price: Double): Float {
+            val ratio = ((maxPrice - price) / span).toFloat().coerceIn(0f, 1f)
+            return plotTop + ratio * plotH
+        }
+
+        // Horizontal price grid + labels
+        val midPrice = (maxPrice + minPrice) * 0.5
+        listOf(maxPrice, midPrice, minPrice).forEach { level ->
+            val y = yFor(level)
+            canvas.drawLine(plotLeft, y, plotRight, y, gridPaint)
+            canvas.drawText(formatPrice(level), plotRight + dp(5f), y + dp(3.5f), axisPaint)
+        }
+
+        // Draw candles
+        val n = candles.size
+        val step = plotW / n.toFloat()
+        val bodyHalf = max(dp(1.2f), min(dp(4.5f), step * 0.34f))
+        val minBodyPx = dp(1.5f)
+
+        candles.forEachIndexed { idx, c ->
+            val cx = plotLeft + (idx + 0.5f) * step
+            val isBull = c.c >= c.o
+            val paint = if (isBull) bullPaint else bearPaint
+
+            val yHigh = yFor(c.h)
+            val yLow = yFor(c.l)
+            canvas.drawLine(cx, yHigh, cx, yLow, paint)
+
+            val yOpen = yFor(c.o)
+            val yClose = yFor(c.c)
+            val top = min(yOpen, yClose)
+            var bottom = max(yOpen, yClose)
+            if (bottom - top < minBodyPx) {
+                bottom = top + minBodyPx
+            }
+            canvas.drawRect(cx - bodyHalf, top, cx + bodyHalf, bottom, paint)
+        }
+
+        // Helper for EMA lines
+        fun drawEma(series: List<Double?>, path: Path, paint: Paint) {
+            path.reset()
+            var started = false
+            series.forEachIndexed { idx, v ->
+                if (v == null) {
+                    started = false
+                } else {
+                    val cx = plotLeft + (idx + 0.5f) * step
+                    val cy = yFor(v)
+                    if (!started) {
+                        path.moveTo(cx, cy)
+                        started = true
+                    } else {
+                        path.lineTo(cx, cy)
+                    }
+                }
+            }
+            if (!path.isEmpty) {
+                canvas.drawPath(path, paint)
+            }
+        }
+
+        drawEma(ema50, ema50Path, ema50Paint)
+        drawEma(ema20, ema20Path, ema20Paint)
+
+        // Last close dashed line + badge
+        val lastClose = candles.last().c
+        val lastY = yFor(lastClose)
+        canvas.drawLine(plotLeft, lastY, plotRight, lastY, lastLinePaint)
+
+        val badgeH = dp(16f)
+        val badgeLeft = plotRight + dp(2f)
+        val badgeRight = w - dp(4f)
+        val badgeTop = (lastY - badgeH / 2f).coerceIn(plotTop - dp(4f), plotBottom - badgeH + dp(4f))
+        badgeRect.set(badgeLeft, badgeTop, badgeRight, badgeTop + badgeH)
+        canvas.drawRoundRect(badgeRect, dp(4f), dp(4f), lastBadgePaint)
+        val textBaseline = badgeRect.centerY() - (lastBadgeTextPaint.descent() + lastBadgeTextPaint.ascent()) / 2f
+        canvas.drawText(formatPrice(lastClose), badgeRect.centerX(), textBaseline, lastBadgeTextPaint)
+    }
+}

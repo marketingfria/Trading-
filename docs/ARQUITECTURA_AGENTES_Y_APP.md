@@ -1,6 +1,6 @@
 # Arquitectura Oficial — Trading Inteligente (Agentes y Aplicación Completa)
 
-**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10006`)
+**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10008`)
 **Plataforma:** Android nativo (Kotlin + Chaquopy + Python 3.11 + SQLite ×3 + WorkManager), con soporte de 32 bits (`armeabi-v7a`, verificado en Infinix X6525B · Android 13) y 64 bits (`arm64-v8a`, `x86_64`).
 **Regla fundamental:** **Modo `PAPER` exclusivamente.** Sin dinero real, sin claves privadas de exchanges, sin ejecución de órdenes reales (`allowsRealOrders = false`) y sin dependencia de servidor remoto para la lógica principal.
 
@@ -93,8 +93,8 @@ intención (paper_intents)
 
 - **Siguientes evoluciones naturales (cuando decidas avanzar):**
   1. **Evaluador walk-forward (`IS / OOS / Holdout`) en Python 3.11 dentro de Android** *(implementado en `versionCode 10006`)*: seguir ampliando estrategias y métricas en `evidence.db`.
-  2. **Copia de seguridad local verificada / exportable** con checksums SHA-256 (y cifrado si se añade soporte).
-  3. **Interfaz visual mejorada en Android** (tarjetas plegables, badges de estado, gráfico sencillo de velas/EMA).
+  2. **Copia de seguridad local verificada / exportable** con checksums SHA-256 *(implementado en `versionCode 10007`)* (y cifrado si se añade soporte).
+  3. **Interfaz visual mejorada en Android** *(implementado en `versionCode 10008`)*: tarjetas plegables, badge de estado y gráfico nativo de velas/EMA20/EMA50 (`CandleChartView`).
 
 ---
 

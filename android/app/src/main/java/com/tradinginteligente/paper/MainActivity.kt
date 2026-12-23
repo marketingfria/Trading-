@@ -8,6 +8,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -22,8 +24,10 @@ import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var stateBadge: TextView
     private lateinit var stateText: TextView
     private lateinit var detailsText: TextView
+    private lateinit var candleChart: CandleChartView
     private lateinit var agentsText: TextView
     private lateinit var paperText: TextView
     private lateinit var automationText: TextView
@@ -38,8 +42,11 @@ class MainActivity : AppCompatActivity() {
     private val allowedPairs = listOf("BTC/USDT", "ETH/USDT", "SOL/USDT")
     private val pairButtons = mutableMapOf<String, Button>()
     private val lastLivePrices = mutableMapOf<String, Double>()
+    private val lastChartByPair = mutableMapOf<String, JSONObject>()
     private var selectedPair: String = "BTC/USDT"
     private var lastLiveAnalysisReport: String = "Sin análisis en vivo ejecutado aún."
+
+    private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,26 +59,49 @@ class MainActivity : AppCompatActivity() {
             setPadding(40, 48, 40, 48)
         }
 
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
         val title = TextView(this).apply {
             text = "Trading Inteligente"
-            textSize = 22f
+            textSize = 21f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#0F172A"))
         }
-
         val subtitle = TextView(this).apply {
-            text = "v1.0.0 · Kotlin · Chaquopy Python 3.11 · SQLite ×3 · PAPER"
-            textSize = 12f
+            text = "v1.0.0 · Kotlin · Python 3.11 · SQLite ×3"
+            textSize = 11.5f
             setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, 6, 0, 20)
+            setPadding(0, dp(2f), 0, 0)
         }
+        titleBlock.addView(title)
+        titleBlock.addView(subtitle)
+
+        stateBadge = TextView(this).apply {
+            text = "INICIANDO"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#065F46"))
+            setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D1FAE5"))
+                cornerRadius = dp(999f).toFloat()
+            }
+        }
+        headerRow.addView(titleBlock)
+        headerRow.addView(stateBadge)
 
         stateText = TextView(this).apply {
             text = "INICIANDO..."
-            textSize = 15f
+            textSize = 13.5f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#059669"))
-            setPadding(0, 0, 0, 8)
+            setPadding(0, 0, 0, dp(4f))
         }
 
         detailsText = TextView(this).apply {
@@ -149,6 +179,13 @@ class MainActivity : AppCompatActivity() {
             pairRow.addView(btn)
         }
 
+        candleChart = CandleChartView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(220f),
+            )
+        }
+
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
         evalBtn = makeButton("Evaluar EMA 9/21 ($selectedPair · 1h)", "#6D28D9") { runWalkForwardEval() }
@@ -199,46 +236,43 @@ class MainActivity : AppCompatActivity() {
         backupRow.addView(bkRestoreBtn)
         copyReportBtn = makeButton("Copiar resultados para revisar", "#0E7490") { copyDiagnosticReport() }
 
-        root.addView(title)
-        root.addView(subtitle)
+        root.addView(headerRow)
+        root.addView(makeSpacer(dp(12f)))
         root.addView(makeCard(listOf(stateText, detailsText)))
-        root.addView(makeSpacer(12))
+        root.addView(makeSpacer(dp(10f)))
         root.addView(copyReportBtn)
-        root.addView(makeSpacer(14))
+        root.addView(makeSpacer(dp(12f)))
         root.addView(pairRow)
-        root.addView(makeSpacer(14))
+        root.addView(makeSpacer(dp(10f)))
+        root.addView(candleChart)
+        root.addView(makeSpacer(dp(12f)))
         root.addView(makeCard(listOf(agentsText)))
-        root.addView(makeSpacer(14))
+        root.addView(makeSpacer(dp(12f)))
         root.addView(makeCard(listOf(paperText)))
-        root.addView(makeSpacer(14))
-        root.addView(makeCard(listOf(evidenceText)))
-        root.addView(makeSpacer(14))
-        root.addView(makeCard(listOf(backupText)))
-        root.addView(makeSpacer(14))
-        root.addView(makeCard(listOf(automationText)))
-        root.addView(makeSpacer(18))
-        root.addView(diagBtn)
-        root.addView(makeSpacer(10))
+        root.addView(makeSpacer(dp(12f)))
+        root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, evalBtn), initiallyExpanded = false))
+        root.addView(makeSpacer(dp(10f)))
+        root.addView(makeCollapsibleSection("Respaldo local SHA-256", listOf(backupText, backupRow), initiallyExpanded = false))
+        root.addView(makeSpacer(dp(10f)))
+        root.addView(makeCollapsibleSection("Automatización WorkManager", listOf(automationText, lightJobBtn), initiallyExpanded = false))
+        root.addView(makeSpacer(dp(14f)))
         root.addView(marketBtn)
-        root.addView(makeSpacer(10))
-        root.addView(evalBtn)
-        root.addView(makeSpacer(10))
+        root.addView(makeSpacer(dp(8f)))
+        root.addView(diagBtn)
+        root.addView(makeSpacer(dp(8f)))
         root.addView(createPaperBtn)
-        root.addView(makeSpacer(10))
+        root.addView(makeSpacer(dp(8f)))
         root.addView(buyPaperBtn)
-        root.addView(makeSpacer(10))
+        root.addView(makeSpacer(dp(8f)))
         root.addView(sellPaperBtn)
-        root.addView(makeSpacer(10))
+        root.addView(makeSpacer(dp(8f)))
         root.addView(resetPaperBtn)
-        root.addView(makeSpacer(10))
-        root.addView(backupRow)
-        root.addView(makeSpacer(10))
-        root.addView(lightJobBtn)
 
         val scroll = ScrollView(this).apply { addView(root) }
         setContentView(scroll)
 
         refreshPairButtons()
+        candleChart.setData(selectedPair, lastChartByPair[selectedPair])
         runLocalEngine()
     }
 
@@ -249,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         evalBtn.text = "Evaluar EMA 9/21 ($selectedPair · 1h)"
         buyPaperBtn.text = "Simular compra 500 USDT ($selectedPair)"
         sellPaperBtn.text = "Simular venta total ($selectedPair)"
+        candleChart.setData(pair, lastChartByPair[pair])
     }
 
     private fun refreshPairButtons() {
@@ -275,16 +310,70 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun makeCard(views: List<TextView>): LinearLayout {
+    private fun makeCard(views: List<View>): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 24)
+            setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
             background = GradientDrawable().apply {
                 setColor(Color.WHITE)
-                cornerRadius = 16f
-                setStroke(2, Color.parseColor("#E2E8F0"))
+                cornerRadius = dp(10f).toFloat()
+                setStroke(dp(1f), Color.parseColor("#E2E8F0"))
             }
             views.forEach { addView(it) }
+        }
+    }
+
+    private fun makeCollapsibleSection(
+        title: String,
+        contentViews: List<View>,
+        initiallyExpanded: Boolean = false,
+    ): LinearLayout {
+        var expanded = initiallyExpanded
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(10f).toFloat()
+                setStroke(dp(1f), Color.parseColor("#E2E8F0"))
+            }
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14f), 0, dp(14f), dp(12f))
+            visibility = if (expanded) View.VISIBLE else View.GONE
+        }
+        contentViews.forEachIndexed { idx, v ->
+            if (idx > 0) body.addView(makeSpacer(dp(8f)))
+            body.addView(v)
+        }
+        val headerBtn = TextView(this).apply {
+            text = "${if (expanded) "▾" else "▸"}  $title"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#0F172A"))
+            setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+            setOnClickListener {
+                expanded = !expanded
+                body.visibility = if (expanded) View.VISIBLE else View.GONE
+                text = "${if (expanded) "▾" else "▸"}  $title"
+            }
+        }
+        container.addView(headerBtn)
+        container.addView(body)
+        return container
+    }
+
+    private fun updateStateBadge(state: String) {
+        val (label, bgHex, fgHex) = when (state) {
+            "READY" -> Triple("READY · PAPER", "#D1FAE5", "#065F46")
+            "DEGRADED" -> Triple("DEGRADED", "#FEF3C7", "#92400E")
+            else -> Triple("ERROR", "#FEE2E2", "#991B1B")
+        }
+        stateBadge.text = label
+        stateBadge.setTextColor(Color.parseColor(fgHex))
+        stateBadge.background = GradientDrawable().apply {
+            setColor(Color.parseColor(bgHex))
+            cornerRadius = dp(999f).toFloat()
         }
     }
 
@@ -320,6 +409,7 @@ class MainActivity : AppCompatActivity() {
                     val recovered = report.optInt("interruptedRecovered", 0)
                     val dbs = report.getJSONArray("databases")
 
+                    updateStateBadge(state)
                     stateText.text = "ESTADO: $state · MODO: PAPER"
                     stateText.setTextColor(
                         Color.parseColor(
@@ -360,6 +450,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (err: Exception) {
                 runOnUiThread {
+                    updateStateBadge("ERROR")
                     stateText.text = "ESTADO: ERROR"
                     stateText.setTextColor(Color.parseColor("#DC2626"))
                     detailsText.text = err.message ?: "No se pudo iniciar Python 3.11."
@@ -390,6 +481,13 @@ class MainActivity : AppCompatActivity() {
                     val price = res.optDouble("lastClose", 0.0)
                     if (price > 0.0) {
                         lastLivePrices[pair] = price
+                    }
+                    val chartObj = res.optJSONObject("chart")
+                    if (chartObj != null) {
+                        lastChartByPair[pair] = chartObj
+                    }
+                    if (pair == selectedPair) {
+                        candleChart.setData(pair, chartObj)
                     }
                     val tfs = res.getJSONObject("timeframes")
                     val sup = res.getJSONObject("supervisor")

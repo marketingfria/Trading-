@@ -442,6 +442,37 @@ class TestTiEnginePython(unittest.TestCase):
             still_intact = json.loads(ti_engine.get_paper_summary(db_dir))
             self.assertEqual(still_intact["availableCash"], 9499.25)
 
+    def test_build_chart_series_alignment(self):
+        empty = ti_engine.build_chart_series([])
+        self.assertEqual(empty, {"candles": [], "ema20": [], "ema50": []})
+
+        # 60 closed candles -> max_bars=48 trims evenly with aligned EMA20/EMA50
+        candles = []
+        for i in range(60):
+            base = 45000.0 + i * 25.0
+            candles.append(
+                {
+                    "open": base - 10.0,
+                    "high": base + 30.0,
+                    "low": base - 25.0,
+                    "close": base,
+                }
+            )
+        series = ti_engine.build_chart_series(candles, max_bars=48)
+        self.assertEqual(len(series["candles"]), 48)
+        self.assertEqual(len(series["ema20"]), 48)
+        self.assertEqual(len(series["ema50"]), 48)
+        # First 12 trimmed -> indices 0..6 for EMA20 (period 20 -> 19 leading Nones) are None
+        self.assertIsNone(series["ema20"][0])
+        self.assertIsNotNone(series["ema20"][-1])
+        # EMA50 (period 50 -> 49 leading Nones, 12 trimmed -> 37 leading Nones in slice)
+        self.assertIsNone(series["ema50"][36])
+        self.assertIsNotNone(series["ema50"][37])
+        self.assertIsNotNone(series["ema50"][-1])
+        last_bar = series["candles"][-1]
+        self.assertEqual(set(last_bar.keys()), {"o", "h", "l", "c"})
+        self.assertEqual(last_bar["c"], 45000.0 + 59 * 25.0)
+
 
 if __name__ == "__main__":
     unittest.main()
