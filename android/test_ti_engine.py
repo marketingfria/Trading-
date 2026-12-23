@@ -473,6 +473,72 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertEqual(set(last_bar.keys()), {"o", "h", "l", "c"})
         self.assertEqual(last_bar["c"], 45000.0 + 59 * 25.0)
 
+    def test_strategy_suite_three_strategies_oos_ranking(self):
+        import math
+        import ti_evaluation
+
+        interval_ms = 3_600_000
+        start = 1_700_000_000_000
+        # 400 oscillating trending candles so all 3 strategies trigger real trades
+        candles = []
+        for i in range(400):
+            base = 40000.0 + (i * 12.0) + math.sin(i / 4.5) * 950.0 + math.cos(i / 11.0) * 400.0
+            candles.append(
+                {
+                    "openTime": start + i * interval_ms,
+                    "closeTime": start + (i + 1) * interval_ms - 1,
+                    "open": base - 40.0,
+                    "high": base + 140.0,
+                    "low": base - 140.0,
+                    "close": base,
+                    "volume": 80.0,
+                }
+            )
+
+        # Too-short series must stay safely empty with zero trades
+        short_suite = ti_evaluation.evaluate_strategy_suite(candles[:20])
+        self.assertEqual(len(short_suite["strategies"]), 3)
+        for st in short_suite["strategies"]:
+            self.assertEqual(st["splits"]["in_sample"]["trades"], 0)
+            self.assertEqual(st["strategyStatus"], "rejected")
+
+        suite = ti_evaluation.evaluate_strategy_suite(candles)
+        self.assertEqual(suite["rankingBasis"], "out_of_sample_only")
+        self.assertTrue(suite["holdoutLocked"])
+        ids = {s["strategyId"] for s in suite["strategies"]}
+        self.assertEqual(ids, {"ema-cross-9-21", "rsi-mean-reversion-14", "bollinger-breakout-20"})
+
+        for st in suite["strategies"]:
+            self.assertTrue(st["holdoutLocked"])
+            self.assertIn(st["strategyStatus"], ("testing", "rejected"))
+            for sp_name in ("in_sample", "out_of_sample", "holdout"):
+                sp = st["splits"][sp_name]
+                self.assertIn("maxConsecutiveLosses", sp)
+                self.assertIn("sharpeLike", sp)
+                self.assertIn("expectancyPct", sp)
+                self.assertGreaterEqual(sp["maxConsecutiveLosses"], 0)
+
+        # Confirm persisted ranking matches strictly OOS-first order
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            for st in suite["strategies"]:
+                ti_engine.persist_walk_forward_evidence(tmp, "BTC/USDT", "1h", st)
+            summary = json.loads(ti_engine.get_evidence_summary(tmp))
+            self.assertTrue(summary["hasEvidence"])
+            self.assertEqual(summary["rankingBasis"], "out_of_sample_only")
+            self.assertEqual(summary["evidenceCount"], 9)
+            self.assertEqual(summary["holdoutAuditCount"], 3)
+            self.assertEqual(len(summary["strategies"]), 3)
+            self.assertEqual(summary["strategies"][0]["id"], suite["bestStrategyId"])
+
+            report = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+            self.assertIn("Ranking: solo OOS", report)
+            self.assertIn("ema-cross-9-21", report)
+            self.assertIn("rsi-mean-reversion-14", report)
+            self.assertIn("bollinger-breakout-20", report)
+            self.assertIn("racha ", report)
+            self.assertIn("SR ", report)
+
 
 if __name__ == "__main__":
     unittest.main()

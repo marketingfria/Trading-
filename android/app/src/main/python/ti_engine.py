@@ -1095,19 +1095,35 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
     if not ev.get("hasEvidence"):
         lines.append("- Sin evaluaciones walk-forward ejecutadas aún.")
     else:
-        st = ev["latestStrategy"]
         lines.append(
-            f"- Estrategia: {st['id']} v{st['version']} | Estado: {st['status']} | Holdout bloqueado: {'SI' if st['holdoutLocked'] else 'NO'}"
+            f"- Registros: {ev['evidenceCount']} splits | Auditorías Holdout: {ev['holdoutAuditCount']} | Ranking: solo OOS"
         )
-        lines.append(
-            f"- Registros: {ev['evidenceCount']} splits | Auditorías Holdout: {ev['holdoutAuditCount']}"
-        )
-        for sp_name in ("in_sample", "out_of_sample", "holdout"):
-            sp = ev["latestSplits"].get(sp_name)
-            if sp:
+        items = ev.get("strategies") or []
+        if items:
+            for item in items:
                 lines.append(
-                    f"  * {sp_name}: {sp['trades']} ops | neto {sp['netReturnPct']}% | PF {sp['profitFactor']} | DD {sp['maxDrawdownPct']}%"
+                    f"- {item['id']} ({item['pair']} {item['interval']}): {item['verdict']} | Estado: {item['status']} | Holdout bloqueado: {'SI' if item['holdoutLocked'] else 'NO'}"
                 )
+                for sp_name in ("in_sample", "out_of_sample", "holdout"):
+                    sp = item["splits"].get(sp_name)
+                    if sp:
+                        streak = sp.get("maxConsecutiveLosses", 0)
+                        exp_pct = sp.get("expectancyPct", 0.0)
+                        sh = sp.get("sharpeLike", 0.0)
+                        lines.append(
+                            f"  * {sp_name}: {sp['trades']} ops | neto {sp['netReturnPct']}% | PF {sp['profitFactor']} | DD {sp['maxDrawdownPct']}% | exp {exp_pct}% | racha {streak} | SR {sh}"
+                        )
+        else:
+            st = ev["latestStrategy"]
+            lines.append(
+                f"- Estrategia: {st['id']} v{st['version']} | Estado: {st['status']} | Holdout bloqueado: {'SI' if st['holdoutLocked'] else 'NO'}"
+            )
+            for sp_name in ("in_sample", "out_of_sample", "holdout"):
+                sp = ev["latestSplits"].get(sp_name)
+                if sp:
+                    lines.append(
+                        f"  * {sp_name}: {sp['trades']} ops | neto {sp['netReturnPct']}% | PF {sp['profitFactor']} | DD {sp['maxDrawdownPct']}%"
+                    )
 
     backup_dir = os.path.join(os.path.dirname(os.path.abspath(base_dir)), "backups")
     bk = ti_backup.get_backup_summary(backup_dir)
@@ -1370,8 +1386,9 @@ def persist_walk_forward_evidence(
             {
                 "pair": pair,
                 "interval": interval,
-                "fast": eval_result["fast"],
-                "slow": eval_result["slow"],
+                "params": eval_result.get("params", {"fast": eval_result.get("fast"), "slow": eval_result.get("slow")}),
+                "fast": eval_result.get("fast"),
+                "slow": eval_result.get("slow"),
                 "roundTripCostPct": eval_result["roundTripCostPct"],
                 "verdict": eval_result["verdict"],
                 "reasons": eval_result["reasons"],
@@ -1504,42 +1521,101 @@ def run_walk_forward_evaluation(base_dir: str, pair: str = "BTC/USDT", interval:
         )
 
 
+def run_strategy_suite_evaluation(base_dir: str, pair: str = "BTC/USDT", interval: str = "1h") -> str:
+    """Descarga hasta 500 velas cerradas públicas y evalúa 3 estrategias sobre la misma partición IS/OOS/Holdout."""
+    if pair not in ALLOWED_PAIRS:
+        return json.dumps({"available": False, "error": "Par no permitido."}, ensure_ascii=False)
+    interval_ms_map = {"1h": 3_600_000, "4h": 14_400_000}
+    if interval not in interval_ms_map:
+        return json.dumps({"available": False, "error": "Usa temporalidad 1h o 4h."}, ensure_ascii=False)
+
+    symbol = ALLOWED_PAIRS[pair]
+    url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit=500"
+    now_ms = int(time.time() * 1000)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "TradingInteligente/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw_rows = json.loads(resp.read().decode("utf-8"))
+        candles = [
+            {
+                "openTime": r[0],
+                "open": float(r[1]),
+                "high": float(r[2]),
+                "low": float(r[3]),
+                "close": float(r[4]),
+                "volume": float(r[5]),
+                "closeTime": r[6],
+            }
+            for r in raw_rows
+        ]
+        filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms_map[interval])
+        suite = ti_evaluation.evaluate_strategy_suite(
+            filtered["candles"],
+            commission_rate=COMMISSION_RATE,
+            slippage_rate=SLIPPAGE_RATE,
+        )
+        for ev_res in suite["strategies"]:
+            persist_walk_forward_evidence(base_dir, pair, interval, ev_res)
+        return json.dumps(
+            {
+                "available": True,
+                "pair": pair,
+                "interval": interval,
+                "closedCount": len(filtered["candles"]),
+                "gaps": filtered["gaps"],
+                "suite": suite,
+            },
+            ensure_ascii=False,
+        )
+    except Exception as exc:
+        return json.dumps(
+            {
+                "available": False,
+                "pair": pair,
+                "interval": interval,
+                "error": f"No se pudo evaluar la suite ({type(exc).__name__}); sin datos antiguos.",
+            },
+            ensure_ascii=False,
+        )
+
+
 def get_evidence_summary(base_dir: str) -> str:
-    """Devuelve el resumen persistido de estrategias y últimos splits IS/OOS/Holdout desde evidence.db."""
+    """Devuelve el resumen persistido de estrategias y sus últimos splits IS/OOS/Holdout desde evidence.db."""
     ev_conn = _open_db(base_dir, "evidence")
     try:
-        st_row = ev_conn.execute(
+        all_rows = ev_conn.execute(
             """SELECT id, version, name, status, holdout_locked, config_json, created_at
-               FROM strategies ORDER BY created_at DESC LIMIT 1"""
-        ).fetchone()
+               FROM strategies ORDER BY created_at DESC"""
+        ).fetchall()
         ev_count = ev_conn.execute("SELECT COUNT(*) FROM evaluation_evidence").fetchone()[0]
         ho_count = ev_conn.execute("SELECT COUNT(*) FROM holdout_audit").fetchone()[0]
 
-        if not st_row:
+        if not all_rows:
             return json.dumps(
-                {"hasEvidence": False, "evidenceCount": ev_count, "holdoutAuditCount": ho_count},
+                {
+                    "hasEvidence": False,
+                    "evidenceCount": ev_count,
+                    "holdoutAuditCount": ho_count,
+                    "strategies": [],
+                },
                 ensure_ascii=False,
             )
 
-        sid, ver, name, status, locked, cfg_json, created_at = st_row
-        cfg = json.loads(cfg_json) if cfg_json else {}
-        latest_splits: dict[str, Any] = {}
-        for split_name in ("in_sample", "out_of_sample", "holdout"):
-            row = ev_conn.execute(
-                """SELECT metrics_json FROM evaluation_evidence
-                   WHERE strategy_id = ? AND strategy_version = ? AND split = ?
-                   ORDER BY recorded_at DESC LIMIT 1""",
-                (sid, ver, split_name),
-            ).fetchone()
-            if row:
-                latest_splits[split_name] = json.loads(row[0])
-
-        return json.dumps(
-            {
-                "hasEvidence": True,
-                "evidenceCount": ev_count,
-                "holdoutAuditCount": ho_count,
-                "latestStrategy": {
+        strategies_list: list[dict[str, Any]] = []
+        for sid, ver, name, status, locked, cfg_json, created_at in all_rows:
+            cfg = json.loads(cfg_json) if cfg_json else {}
+            splits_map: dict[str, Any] = {}
+            for split_name in ("in_sample", "out_of_sample", "holdout"):
+                row = ev_conn.execute(
+                    """SELECT metrics_json FROM evaluation_evidence
+                       WHERE strategy_id = ? AND strategy_version = ? AND split = ?
+                       ORDER BY recorded_at DESC LIMIT 1""",
+                    (sid, ver, split_name),
+                ).fetchone()
+                if row:
+                    splits_map[split_name] = json.loads(row[0])
+            strategies_list.append(
+                {
                     "id": sid,
                     "version": ver,
                     "name": name,
@@ -1550,8 +1626,37 @@ def get_evidence_summary(base_dir: str) -> str:
                     "verdict": cfg.get("verdict", "RECHAZADA"),
                     "reasons": cfg.get("reasons", []),
                     "createdAt": created_at,
-                },
-                "latestSplits": latest_splits,
+                    "splits": splits_map,
+                }
+            )
+
+        # Ranking estrictamente por OOS (sin fuga de Holdout)
+        strategies_list.sort(
+            key=lambda item: (
+                1
+                if (
+                    item["splits"].get("out_of_sample", {}).get("netReturnPct", -999.0) > 0
+                    and item["splits"].get("out_of_sample", {}).get("profitFactor", 0.0) >= 1.1
+                )
+                else 0,
+                item["splits"].get("out_of_sample", {}).get("netReturnPct", -999.0),
+                item["splits"].get("out_of_sample", {}).get("profitFactor", 0.0),
+                -item["splits"].get("out_of_sample", {}).get("maxDrawdownPct", 999.0),
+            ),
+            reverse=True,
+        )
+
+        # Maintain backwards compatibility with latestStrategy / latestSplits
+        newest = max(strategies_list, key=lambda x: x["createdAt"])
+        return json.dumps(
+            {
+                "hasEvidence": True,
+                "evidenceCount": ev_count,
+                "holdoutAuditCount": ho_count,
+                "rankingBasis": "out_of_sample_only",
+                "latestStrategy": {k: v for k, v in newest.items() if k != "splits"},
+                "latestSplits": newest["splits"],
+                "strategies": strategies_list,
             },
             ensure_ascii=False,
         )

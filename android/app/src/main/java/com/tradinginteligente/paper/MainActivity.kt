@@ -188,7 +188,7 @@ class MainActivity : AppCompatActivity() {
 
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
-        evalBtn = makeButton("Evaluar EMA 9/21 ($selectedPair · 1h)", "#6D28D9") { runWalkForwardEval() }
+        evalBtn = makeButton("Evaluar 3 estrategias ($selectedPair · 1h)", "#6D28D9") { runWalkForwardEval() }
         val createPaperBtn = makeButton("Crear cartera PAPER (10.000 USDT)", "#059669") { createVirtualAccount() }
         buyPaperBtn = makeButton("Simular compra 500 USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
@@ -280,7 +280,7 @@ class MainActivity : AppCompatActivity() {
         selectedPair = pair
         refreshPairButtons()
         marketBtn.text = "Analizar $selectedPair (4h · 1h · 15m · 5m)"
-        evalBtn.text = "Evaluar EMA 9/21 ($selectedPair · 1h)"
+        evalBtn.text = "Evaluar 3 estrategias ($selectedPair · 1h)"
         buyPaperBtn.text = "Simular compra 500 USDT ($selectedPair)"
         sellPaperBtn.text = "Simular venta total ($selectedPair)"
         candleChart.setData(pair, lastChartByPair[pair])
@@ -659,13 +659,13 @@ class MainActivity : AppCompatActivity() {
     private fun runWalkForwardEval() {
         val pair = selectedPair
         runOnUiThread {
-            evidenceText.text = "Evaluando EMA 9/21 en $pair (1h · 500 velas cerradas)..."
+            evidenceText.text = "Evaluando 3 estrategias (EMA 9/21, RSI 14, Bollinger 20) en $pair (1h · 500 velas cerradas)..."
         }
         Thread {
             try {
                 val mod = ensurePython().getModule("ti_engine")
                 val dbDir = dbDirPath()
-                val res = JSONObject(mod.callAttr("run_walk_forward_evaluation", dbDir, pair, "1h").toString())
+                val res = JSONObject(mod.callAttr("run_strategy_suite_evaluation", dbDir, pair, "1h").toString())
                 val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
                 runOnUiThread {
                     if (!res.optBoolean("available")) {
@@ -684,19 +684,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderEvidenceSummary(ev: JSONObject) {
         if (!ev.optBoolean("hasEvidence")) {
-            evidenceText.text = "EVIDENCIAS (evidence.db v2)\nSin evaluaciones aún. Pulsa 'Evaluar EMA 9/21'."
+            evidenceText.text = "EVIDENCIAS (evidence.db v2)\nSin evaluaciones aún. Pulsa 'Evaluar 3 estrategias'."
             return
         }
-        val st = ev.getJSONObject("latestStrategy")
-        val splits = ev.getJSONObject("latestSplits")
         val lines = StringBuilder()
-        lines.append("WALK-FORWARD · ${st.optString("id")} (${st.optString("pair")} ${st.optString("interval")})\n")
-        lines.append("Veredicto: ${st.optString("verdict")} · Estado: ${st.optString("status")}\n")
-        lines.append("Holdout bloqueado: ${if (st.optBoolean("holdoutLocked")) "SI" else "NO"} · Splits: ${ev.optInt("evidenceCount")}\n")
-        listOf("in_sample" to "IS", "out_of_sample" to "OOS", "holdout" to "HO").forEach { (key, label) ->
-            if (splits.has(key)) {
-                val s = splits.getJSONObject(key)
-                lines.append("• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}% · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}%\n")
+        lines.append("WALK-FORWARD · Ranking solo OOS (Holdout bloqueado)\n")
+        lines.append("Splits: ${ev.optInt("evidenceCount")} · Auditorías HO: ${ev.optInt("holdoutAuditCount")}\n")
+
+        val arr = ev.optJSONArray("strategies")
+        if (arr != null && arr.length() > 0) {
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val splits = item.getJSONObject("splits")
+                val locked = if (item.optBoolean("holdoutLocked")) "SI" else "NO"
+                lines.append("\n#${i + 1} ${item.optString("id")} (${item.optString("pair")} ${item.optString("interval")})\n")
+                lines.append("Veredicto: ${item.optString("verdict")} · Estado: ${item.optString("status")} · HO blq: $locked\n")
+                listOf("in_sample" to "IS", "out_of_sample" to "OOS", "holdout" to "HO").forEach { (key, label) ->
+                    if (splits.has(key)) {
+                        val s = splits.getJSONObject(key)
+                        lines.append(
+                            "• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}% · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}% · exp ${s.optDouble("expectancyPct", 0.0)}% · racha ${s.optInt("maxConsecutiveLosses", 0)}\n"
+                        )
+                    }
+                }
+            }
+        } else {
+            val st = ev.getJSONObject("latestStrategy")
+            val splits = ev.getJSONObject("latestSplits")
+            lines.append("\n${st.optString("id")} (${st.optString("pair")} ${st.optString("interval")})\n")
+            lines.append("Veredicto: ${st.optString("verdict")} · Estado: ${st.optString("status")}\n")
+            listOf("in_sample" to "IS", "out_of_sample" to "OOS", "holdout" to "HO").forEach { (key, label) ->
+                if (splits.has(key)) {
+                    val s = splits.getJSONObject(key)
+                    lines.append("• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}% · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}%\n")
+                }
             }
         }
         evidenceText.text = lines.toString().trim()
