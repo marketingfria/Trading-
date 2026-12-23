@@ -63,6 +63,17 @@ def filter_closed_candles(
         )
 
     valid.sort(key=lambda x: x["openTime"])
+    deduped: list[dict[str, Any]] = []
+    discarded_duplicates = 0
+    seen_open: set[int] = set()
+    for bar in valid:
+        ot = bar["openTime"]
+        if ot in seen_open:
+            discarded_duplicates += 1
+            continue
+        seen_open.add(ot)
+        deduped.append(bar)
+    valid = deduped
 
     gaps = 0
     for i in range(1, len(valid)):
@@ -80,6 +91,7 @@ def filter_closed_candles(
         "candles": valid,
         "discardedOpen": discarded_open,
         "discardedInvalid": discarded_invalid,
+        "discardedDuplicates": discarded_duplicates,
         "gaps": gaps,
         "ageMs": age_ms,
         "freshnessOk": fresh,

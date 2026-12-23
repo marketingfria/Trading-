@@ -22,8 +22,10 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Probar motor Python 3.11 (SQLite ×3, recuperación, PAPER y Holdout)
-        run: python3 -m unittest android/test_ti_engine.py -v
+      - name: Probar motor Python 3.11 y contratos Kotlin/Manifest/Gradle
+        run: |
+          python3 -m unittest android/test_ti_engine.py -v
+          python3 android/verify_android_contracts.py
 
       - name: Configurar Java 17 (Temurin)
         uses: actions/setup-java@v4

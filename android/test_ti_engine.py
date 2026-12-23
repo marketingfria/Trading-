@@ -109,10 +109,13 @@ class TestTiEnginePython(unittest.TestCase):
                 "volume": 10.0,
             }
         )
+        # Append a duplicate of the first closed bar (MUST be deduplicated)
+        candles.append(dict(candles[0]))
         now_ms = start + 60 * interval_ms + 5000
         filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms)
         self.assertEqual(len(filtered["candles"]), 60)
         self.assertEqual(filtered["discardedOpen"], 1)
+        self.assertEqual(filtered["discardedDuplicates"], 1)
         self.assertTrue(filtered["integrityOk"])
         self.assertTrue(filtered["freshnessOk"])
 
