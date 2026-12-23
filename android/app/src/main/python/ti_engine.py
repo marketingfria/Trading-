@@ -1001,3 +1001,77 @@ def get_automation_summary(base_dir: str) -> str:
         )
     finally:
         sec_conn.close()
+
+
+def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
+    """Genera un informe de diagnóstico en texto plano (sin secretos) listo para copiar."""
+    diag = json.loads(initialize_and_diagnose(base_dir, recover_running=False))
+    paper = json.loads(get_paper_summary(base_dir))
+    auto = json.loads(get_automation_summary(base_dir))
+    holdout_check = evaluate_holdout_mutation(True, "holdout")
+    safe_pair = pair if pair in ALLOWED_PAIRS else "BTC/USDT"
+
+    lines = [
+        "=== REPORTE TRADING INTELIGENTE ===",
+        f"App: {diag['appId']} v{diag['appVersion']}",
+        f"Fecha UTC: {diag['checkedAt']}",
+        f"Estado: {diag['state']} | Modo: {diag['mode']} | Órdenes reales: {diag['allowsRealOrders']}",
+        f"Par seleccionado: {safe_pair}",
+        f"Interrumpidas recuperadas: {diag['interruptedRecovered']}",
+        "",
+        "[BASES SQLITE]",
+    ]
+    for db in diag["databases"]:
+        ok_str = "OK" if (db["integrityOk"] and db["foreignKeysOk"]) else "ERROR"
+        lines.append(
+            f"- {db['fileName']}: v{db['schemaVersion']}/{db['expectedVersion']} | {ok_str} | {db['sizeBytes']} B"
+        )
+
+    lines.append("")
+    lines.append("[HOLDOUT Y SUPERVISOR]")
+    lines.append(
+        f"- Holdout bloqueado: {'SI' if not holdout_check['allowed'] else 'NO'}"
+    )
+    sup = diag["supervisor"]
+    lines.append(
+        f"- Supervisor base: {sup['decision']} ({sup['execution']}) | Agentes: {len(sup['agents'])}"
+    )
+
+    lines.append("")
+    lines.append("[CARTERA PAPER]")
+    if not paper.get("hasAccount"):
+        lines.append("- Sin cuenta virtual creada todavía.")
+    else:
+        eq = paper["invariant"]
+        lines.append(
+            f"- Cuenta: {paper['name']} | Inicial: {paper['initialBalance']} USDT | Efectivo: {paper['availableCash']} USDT"
+        )
+        lines.append(
+            f"- Costes: {paper['totalCosts']} USDT | PnL realizado: {paper['realizedPnlTotal']} USDT"
+        )
+        lines.append(
+            f"- Fills: {paper['fillsCount']} | Abiertas: {len(paper['openPositions'])} | Cerradas: {paper['closedPositionsCount']}"
+        )
+        for p in paper["openPositions"]:
+            lines.append(
+                f"  * Abierta {p['pair']}: {p['quantity']} @ {p['avgEntryPrice']}"
+            )
+        lines.append(
+            f"- Ecuación contable: {'CUADRADA' if eq['balanced'] else 'ERROR'} (dif {eq['difference']})"
+        )
+
+    lines.append("")
+    lines.append("[AUTOMATIZACIÓN WORKMANAGER]")
+    for j in auto["jobs"]:
+        st = j["lastStatus"] if j["lastStatus"] is not None else "pendiente"
+        sm = j["lastSummary"] if j["lastSummary"] is not None else "Sin ejecuciones aún"
+        lines.append(f"- {j['label']} ({j['intervalMinutes']}m): {st} | {sm}")
+
+    if auto["recentExecutions"]:
+        lines.append("- Últimas ejecuciones:")
+        for ex in auto["recentExecutions"]:
+            lines.append(
+                f"  * [{ex['status']}] {ex['kind']} ({ex['triggerSource']}) {ex['startedAt']}: {ex['summary']}"
+            )
+
+    return "\n".join(lines)

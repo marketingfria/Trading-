@@ -1,13 +1,18 @@
 package com.tradinginteligente.paper
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -24,11 +29,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var marketBtn: Button
     private lateinit var buyPaperBtn: Button
     private lateinit var sellPaperBtn: Button
+    private lateinit var copyReportBtn: Button
 
     private val allowedPairs = listOf("BTC/USDT", "ETH/USDT", "SOL/USDT")
     private val pairButtons = mutableMapOf<String, Button>()
     private val lastLivePrices = mutableMapOf<String, Double>()
     private var selectedPair: String = "BTC/USDT"
+    private var lastLiveAnalysisReport: String = "Sin análisis en vivo ejecutado aún."
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,6 +76,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#334155"))
             setLineSpacing(6f, 1.0f)
+            setTextIsSelectable(true)
         }
 
         agentsText = TextView(this).apply {
@@ -77,6 +85,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#0F172A"))
             setLineSpacing(6f, 1.0f)
+            setTextIsSelectable(true)
         }
 
         paperText = TextView(this).apply {
@@ -85,6 +94,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#334155"))
             setLineSpacing(6f, 1.0f)
+            setTextIsSelectable(true)
         }
 
         automationText = TextView(this).apply {
@@ -93,6 +103,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#334155"))
             setLineSpacing(6f, 1.0f)
+            setTextIsSelectable(true)
         }
 
         val pairRow = LinearLayout(this).apply {
@@ -122,10 +133,13 @@ class MainActivity : AppCompatActivity() {
         buyPaperBtn = makeButton("Simular compra 500 USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
         val lightJobBtn = makeButton("Ejecutar comprobación ligera (WorkManager)", "#475569") { runLightweightCheck() }
+        copyReportBtn = makeButton("Copiar resultados para revisar", "#0E7490") { copyDiagnosticReport() }
 
         root.addView(title)
         root.addView(subtitle)
         root.addView(makeCard(listOf(stateText, detailsText)))
+        root.addView(makeSpacer(12))
+        root.addView(copyReportBtn)
         root.addView(makeSpacer(14))
         root.addView(pairRow)
         root.addView(makeSpacer(14))
@@ -287,7 +301,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 runOnUiThread {
                     if (!res.optBoolean("available")) {
-                        agentsText.text = "MERCADO NO DISPONIBLE ($pair)\n${res.optString("error")}\nDECISIÓN: WAIT (NOT_AUTHORIZED)"
+                        val msg = "MERCADO NO DISPONIBLE ($pair)\n${res.optString("error")}\nDECISIÓN: WAIT (NOT_AUTHORIZED)"
+                        lastLiveAnalysisReport = msg
+                        agentsText.text = msg
                         return@runOnUiThread
                     }
                     val price = res.optDouble("lastClose", 0.0)
@@ -295,17 +311,21 @@ class MainActivity : AppCompatActivity() {
                         lastLivePrices[pair] = price
                     }
                     val ind = res.getJSONObject("indicators")
-                    agentsText.text = buildString {
+                    val reportText = buildString {
                         append("$pair · 15m (VELAS CERRADAS: ${res.optInt("closedCount")})\n")
                         append("CIERRE: $price USDT · SESGO: ${res.optString("bias")}\n")
                         append("RSI14: ${ind.opt("rsi14")} · EMA20: ${ind.opt("ema20")} · EMA50: ${ind.opt("ema50")}\n")
                         append("FRESCURA: ${if (res.optBoolean("freshnessOk")) "OK" else "AVISO"} · HUECOS: ${res.optInt("gaps")}\n")
                         append("DECISIÓN: ${res.optString("decision")} (${res.optString("execution")})")
                     }
+                    lastLiveAnalysisReport = reportText
+                    agentsText.text = reportText
                 }
             } catch (err: Exception) {
                 runOnUiThread {
-                    agentsText.text = "Error analizando $pair: ${err.message}"
+                    val msg = "Error analizando $pair: ${err.message}"
+                    lastLiveAnalysisReport = msg
+                    agentsText.text = msg
                 }
             }
         }.start()
@@ -415,5 +435,52 @@ class MainActivity : AppCompatActivity() {
             lines.append("  $summary\n")
         }
         automationText.text = lines.toString().trim()
+    }
+
+    private fun copyDiagnosticReport() {
+        copyReportBtn.text = "Generando reporte..."
+        val pair = selectedPair
+        val liveSnapshot = lastLiveAnalysisReport
+        Thread {
+            try {
+                val pyReport = ensurePython().getModule("ti_engine")
+                    .callAttr("build_diagnostic_export", dbDirPath(), pair)
+                    .toString()
+                val deviceInfo = buildString {
+                    append("[DISPOSITIVO]\n")
+                    append("- Modelo: ${Build.MANUFACTURER} ${Build.MODEL}\n")
+                    append("- Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
+                    append("- ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}\n\n")
+                    append("[ÚLTIMO ANÁLISIS EN VIVO]\n")
+                    append(liveSnapshot)
+                    append("\n\n")
+                }
+                val fullText = deviceInfo + pyReport
+
+                runOnUiThread {
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("TradingInteligenteReporte", fullText))
+                    copyReportBtn.text = "¡Copiado! Pégalo en el chat"
+                    Toast.makeText(
+                        this,
+                        "Reporte copiado al portapapeles. Pégalo aquí para revisarlo.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    copyReportBtn.postDelayed(
+                        { copyReportBtn.text = "Copiar resultados para revisar" },
+                        2500,
+                    )
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    copyReportBtn.text = "Copiar resultados para revisar"
+                    Toast.makeText(
+                        this,
+                        "No se pudo copiar el reporte: ${err.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }.start()
     }
 }

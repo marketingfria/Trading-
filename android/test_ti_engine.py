@@ -191,6 +191,25 @@ class TestTiEnginePython(unittest.TestCase):
             conn.close()
             self.assertEqual(audit_count, 1)
 
+    def test_build_diagnostic_export_contains_all_sections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "Diag PAPER", 5000.0)
+            ti_engine.execute_paper_buy_cycle(tmp, "SOL/USDT", 250.0, 125.0)
+            ti_engine.run_scheduled_job(tmp, "job-lightweight-check", "lightweight_check", "SOL/USDT", "manual")
+
+            report = ti_engine.build_diagnostic_export(tmp, "SOL/USDT")
+            self.assertIn("=== REPORTE TRADING INTELIGENTE ===", report)
+            self.assertIn("Estado: READY | Modo: PAPER | Órdenes reales: False", report)
+            self.assertIn("paper.db: v2/2 | OK", report)
+            self.assertIn("evidence.db: v2/2 | OK", report)
+            self.assertIn("security.db: v2/2 | OK", report)
+            self.assertIn("Holdout bloqueado: SI", report)
+            self.assertIn("Ecuación contable: CUADRADA", report)
+            self.assertIn("SOL/USDT", report)
+            self.assertIn("[AUTOMATIZACIÓN WORKMANAGER]", report)
+            self.assertIn("completed", report)
+
 
 if __name__ == "__main__":
     unittest.main()
