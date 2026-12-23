@@ -101,10 +101,11 @@ intención (paper_intents)
 ## 5. Regla obligatoria antes de cada push
 
 Antes de abrir el botón de GitHub para cualquier push, se debe ejecutar y confirmar **en verde**:
-1. `npm run lint` (`tsc --noEmit` sin errores).
-2. `npm test` (suite F1–F7 completa en verde).
-3. `npm run build` (compilación frontend limpia).
-4. `python3 -m py_compile` y `python3 -m unittest android/test_ti_engine.py -v` (motor Android Python 3.11 en verde, limpiando `__pycache__`).
-5. Verificar que `android-scaffold/release-manifest.json` y `docs/ANDROID_RELEASE_GUIDE.md` existan y que no haya `.db`, `.tibak`, `.jks` ni `.keystore` rastreados.
+1. `npm install --package-lock-only --dry-run --no-audit --no-fund` (resolución limpia de dependencias sin conflictos `ERESOLVE` en GitHub Actions).
+2. `npm run lint` (`tsc --noEmit` sin errores).
+3. `npm test` (suite F1–F7 completa en verde).
+4. `npm run build` (compilación frontend limpia).
+5. `python3 -m py_compile` y `python3 -m unittest android/test_ti_engine.py -v` (motor Android Python 3.11 en verde, limpiando `__pycache__`).
+6. Verificar que `android-scaffold/release-manifest.json` y `docs/ANDROID_RELEASE_GUIDE.md` existan y que no haya `.db`, `.tibak`, `.jks` ni `.keystore` rastreados.
 
 *(Nota: la compilación final del `.apk` y el estado remoto de GitHub Actions no son accesibles directamente desde este entorno; tras el push, el usuario confirma el check verde en GitHub o pega cualquier error de Actions para corregirlo.)*
