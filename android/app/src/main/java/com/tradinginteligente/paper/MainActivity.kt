@@ -33,6 +33,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var automationText: TextView
     private lateinit var evidenceText: TextView
     private lateinit var backupText: TextView
+    private lateinit var auditText: TextView
+    private lateinit var historyText: TextView
     private lateinit var marketBtn: Button
     private lateinit var evalBtn: Button
     private lateinit var buyPaperBtn: Button
@@ -40,10 +42,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var copyReportBtn: Button
 
     private val allowedPairs = listOf("BTC/USDT", "ETH/USDT", "SOL/USDT")
+    private val chartTimeframes = listOf("4h", "1h", "15m", "5m")
+    private val evalTimeframes = listOf("1h", "4h")
+    private val buySizes = listOf(100.0, 250.0, 500.0)
     private val pairButtons = mutableMapOf<String, Button>()
+    private val tfButtons = mutableMapOf<String, Button>()
+    private val evalTfButtons = mutableMapOf<String, Button>()
+    private val buySizeButtons = mutableMapOf<Double, Button>()
     private val lastLivePrices = mutableMapOf<String, Double>()
     private val lastChartByPair = mutableMapOf<String, JSONObject>()
+    private val lastChartsByPairTf = mutableMapOf<String, JSONObject>()
+    private var lastPaperSummary: JSONObject? = null
     private var selectedPair: String = "BTC/USDT"
+    private var selectedChartTf: String = "15m"
+    private var selectedEvalTf: String = "1h"
+    private var selectedBuyUsdt: Double = 500.0
     private var lastLiveAnalysisReport: String = "Sin análisis en vivo ejecutado aún."
 
     private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
@@ -158,6 +171,24 @@ class MainActivity : AppCompatActivity() {
             setTextIsSelectable(true)
         }
 
+        auditText = TextView(this).apply {
+            text = "AUDITORÍA (security.db v2) · Sin eventos aún"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+            setLineSpacing(5f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
+        historyText = TextView(this).apply {
+            text = "HISTORIAL DE FILLS (paper.db v2) · Sin operaciones aún"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+            setLineSpacing(5f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
         val pairRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -179,6 +210,30 @@ class MainActivity : AppCompatActivity() {
             pairRow.addView(btn)
         }
 
+        val tfRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        chartTimeframes.forEachIndexed { idx, tf ->
+            val btn = Button(this).apply {
+                text = tf
+                isAllCaps = false
+                textSize = 11.5f
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (idx < chartTimeframes.lastIndex) rightMargin = dp(6f)
+                }
+                setOnClickListener { selectChartTimeframe(tf) }
+            }
+            tfButtons[tf] = btn
+            tfRow.addView(btn)
+        }
+
         candleChart = CandleChartView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -186,11 +241,59 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        val evalTfRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        evalTimeframes.forEachIndexed { idx, tf ->
+            val btn = Button(this).apply {
+                text = "Walk-Forward $tf"
+                isAllCaps = false
+                textSize = 11.5f
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (idx < evalTimeframes.lastIndex) rightMargin = dp(6f)
+                }
+                setOnClickListener { selectEvalTimeframe(tf) }
+            }
+            evalTfButtons[tf] = btn
+            evalTfRow.addView(btn)
+        }
+
+        val buySizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        buySizes.forEachIndexed { idx, amt ->
+            val btn = Button(this).apply {
+                text = "${amt.toInt()} USDT"
+                isAllCaps = false
+                textSize = 11.5f
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (idx < buySizes.lastIndex) rightMargin = dp(6f)
+                }
+                setOnClickListener { selectBuySize(amt) }
+            }
+            buySizeButtons[amt] = btn
+            buySizeRow.addView(btn)
+        }
+
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
-        evalBtn = makeButton("Evaluar 3 estrategias ($selectedPair · 1h)", "#6D28D9") { runWalkForwardEval() }
+        evalBtn = makeButton("Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)", "#6D28D9") { runWalkForwardEval() }
         val createPaperBtn = makeButton("Crear cartera PAPER (10.000 USDT)", "#059669") { createVirtualAccount() }
-        buyPaperBtn = makeButton("Simular compra 500 USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
+        buyPaperBtn = makeButton("Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
         val resetPaperBtn = makeButton("Reiniciar cartera PAPER (10.000 USDT)", "#7C2D12") { confirmResetPaper() }
         val lightJobBtn = makeButton("Ejecutar comprobación ligera (WorkManager)", "#475569") { runLightweightCheck() }
@@ -243,18 +346,24 @@ class MainActivity : AppCompatActivity() {
         root.addView(copyReportBtn)
         root.addView(makeSpacer(dp(12f)))
         root.addView(pairRow)
-        root.addView(makeSpacer(dp(10f)))
+        root.addView(makeSpacer(dp(8f)))
+        root.addView(tfRow)
+        root.addView(makeSpacer(dp(8f)))
         root.addView(candleChart)
         root.addView(makeSpacer(dp(12f)))
         root.addView(makeCard(listOf(agentsText)))
         root.addView(makeSpacer(dp(12f)))
         root.addView(makeCard(listOf(paperText)))
         root.addView(makeSpacer(dp(12f)))
-        root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, evalBtn), initiallyExpanded = false))
+        root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, evalTfRow, evalBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Respaldo local SHA-256", listOf(backupText, backupRow), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Automatización WorkManager", listOf(automationText, lightJobBtn), initiallyExpanded = false))
+        root.addView(makeSpacer(dp(10f)))
+        root.addView(makeCollapsibleSection("Auditoría y eventos recientes", listOf(auditText), initiallyExpanded = false))
+        root.addView(makeSpacer(dp(10f)))
+        root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(historyText), initiallyExpanded = false))
         root.addView(makeSpacer(dp(14f)))
         root.addView(marketBtn)
         root.addView(makeSpacer(dp(8f)))
@@ -262,6 +371,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(8f)))
         root.addView(createPaperBtn)
         root.addView(makeSpacer(dp(8f)))
+        root.addView(buySizeRow)
+        root.addView(makeSpacer(dp(6f)))
         root.addView(buyPaperBtn)
         root.addView(makeSpacer(dp(8f)))
         root.addView(sellPaperBtn)
@@ -272,7 +383,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(scroll)
 
         refreshPairButtons()
-        candleChart.setData(selectedPair, lastChartByPair[selectedPair])
+        refreshTimeframeButtons()
+        refreshEvalTfButtons()
+        refreshBuySizeButtons()
+        renderActiveChart()
         runLocalEngine()
     }
 
@@ -280,10 +394,71 @@ class MainActivity : AppCompatActivity() {
         selectedPair = pair
         refreshPairButtons()
         marketBtn.text = "Analizar $selectedPair (4h · 1h · 15m · 5m)"
-        evalBtn.text = "Evaluar 3 estrategias ($selectedPair · 1h)"
-        buyPaperBtn.text = "Simular compra 500 USDT ($selectedPair)"
+        evalBtn.text = "Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)"
+        buyPaperBtn.text = "Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)"
         sellPaperBtn.text = "Simular venta total ($selectedPair)"
-        candleChart.setData(pair, lastChartByPair[pair])
+        renderActiveChart()
+    }
+
+    private fun selectBuySize(amt: Double) {
+        selectedBuyUsdt = amt
+        refreshBuySizeButtons()
+        buyPaperBtn.text = "Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)"
+    }
+
+    private fun refreshBuySizeButtons() {
+        buySizeButtons.forEach { (amt, btn) ->
+            val active = amt == selectedBuyUsdt
+            btn.setTextColor(if (active) Color.WHITE else Color.parseColor("#334155"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) "#0F172A" else "#E2E8F0"))
+                cornerRadius = dp(8f).toFloat()
+            }
+        }
+    }
+
+    private fun selectEvalTimeframe(tf: String) {
+        selectedEvalTf = tf
+        refreshEvalTfButtons()
+        evalBtn.text = "Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)"
+    }
+
+    private fun refreshEvalTfButtons() {
+        evalTfButtons.forEach { (tf, btn) ->
+            val active = tf == selectedEvalTf
+            btn.setTextColor(if (active) Color.WHITE else Color.parseColor("#334155"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) "#6D28D9" else "#E2E8F0"))
+                cornerRadius = dp(8f).toFloat()
+            }
+        }
+    }
+
+    private fun selectChartTimeframe(tf: String) {
+        selectedChartTf = tf
+        refreshTimeframeButtons()
+        renderActiveChart()
+    }
+
+    private fun renderActiveChart() {
+        val byTf = lastChartsByPairTf[selectedPair]
+        val chartObj = when {
+            byTf != null && byTf.has(selectedChartTf) -> byTf.optJSONObject(selectedChartTf)
+            selectedChartTf == "15m" -> lastChartByPair[selectedPair]
+            else -> null
+        }
+        candleChart.setData(selectedPair, chartObj, selectedChartTf)
+    }
+
+    private fun refreshTimeframeButtons() {
+        tfButtons.forEach { (tf, btn) ->
+            val active = tf == selectedChartTf
+            btn.setTextColor(if (active) Color.WHITE else Color.parseColor("#334155"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) "#1D4ED8" else "#E2E8F0"))
+                cornerRadius = dp(8f).toFloat()
+            }
+        }
     }
 
     private fun refreshPairButtons() {
@@ -403,6 +578,8 @@ class MainActivity : AppCompatActivity() {
                 val auto = JSONObject(mod.callAttr("get_automation_summary", dbDir).toString())
                 val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
                 val bk = JSONObject(mod.callAttr("get_backup_summary_json", backupDirPath()).toString())
+                val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
+                val hist = JSONObject(mod.callAttr("get_paper_history", dbDir, 10).toString())
 
                 runOnUiThread {
                     val state = report.optString("state", "UNKNOWN")
@@ -447,6 +624,8 @@ class MainActivity : AppCompatActivity() {
                     renderEvidenceSummary(ev)
                     renderBackupSummary(bk)
                     renderAutomationSummary(auto)
+                    renderAuditSummary(aud)
+                    renderHistorySummary(hist)
                 }
             } catch (err: Exception) {
                 runOnUiThread {
@@ -481,13 +660,18 @@ class MainActivity : AppCompatActivity() {
                     val price = res.optDouble("lastClose", 0.0)
                     if (price > 0.0) {
                         lastLivePrices[pair] = price
+                        lastPaperSummary?.let { renderPaperSummary(it) }
                     }
                     val chartObj = res.optJSONObject("chart")
                     if (chartObj != null) {
                         lastChartByPair[pair] = chartObj
                     }
+                    val chartByTf = res.optJSONObject("chartByTimeframe")
+                    if (chartByTf != null) {
+                        lastChartsByPairTf[pair] = chartByTf
+                    }
                     if (pair == selectedPair) {
-                        candleChart.setData(pair, chartObj)
+                        renderActiveChart()
                     }
                     val tfs = res.getJSONObject("timeframes")
                     val sup = res.getJSONObject("supervisor")
@@ -540,6 +724,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun simulatePaperBuy() {
         val pair = selectedPair
+        val amount = selectedBuyUsdt
         val refPrice = lastLivePrices[pair] ?: 0.0
         if (refPrice <= 0.0) {
             paperText.text = "Ejecuta primero 'Analizar $pair' para usar un precio de cierre real."
@@ -547,12 +732,56 @@ class MainActivity : AppCompatActivity() {
         }
         Thread {
             try {
-                val res = JSONObject(
-                    ensurePython().getModule("ti_engine")
-                        .callAttr("execute_paper_buy_cycle", dbDirPath(), pair, 500.0, refPrice)
-                        .toString()
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val risk = JSONObject(
+                    mod.callAttr("check_paper_order_risk", dbDir, pair, amount, refPrice).toString()
                 )
-                runOnUiThread { renderPaperSummary(res) }
+                if (!risk.optBoolean("ok")) {
+                    val reasonsArr = risk.optJSONArray("reasons")
+                    val reasonMsg = buildString {
+                        if (reasonsArr != null) {
+                            for (i in 0 until reasonsArr.length()) {
+                                append("• ${reasonsArr.optString(i)}\n")
+                            }
+                        }
+                    }.trim()
+                    if (risk.optBoolean("requiresOverride")) {
+                        runOnUiThread {
+                            AlertDialog.Builder(this)
+                                .setTitle("Aviso de exposición ($pair)")
+                                .setMessage("$reasonMsg\n\n¿Ejecutar de todas formas en modo PAPER virtual?")
+                                .setPositiveButton("Sí, simular") { _, _ -> executePaperBuyNow(pair, amount, refPrice) }
+                                .setNegativeButton("Cancelar", null)
+                                .show()
+                        }
+                        return@Thread
+                    }
+                    runOnUiThread {
+                        paperText.text = "Compra bloqueada:\n$reasonMsg"
+                    }
+                    return@Thread
+                }
+                executePaperBuyNow(pair, amount, refPrice)
+            } catch (err: Exception) {
+                runOnUiThread { paperText.text = "Compra bloqueada: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun executePaperBuyNow(pair: String, amount: Double, refPrice: Double) {
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val res = JSONObject(
+                    mod.callAttr("execute_paper_buy_cycle", dbDir, pair, amount, refPrice).toString()
+                )
+                val hist = JSONObject(mod.callAttr("get_paper_history", dbDir, 10).toString())
+                runOnUiThread {
+                    renderPaperSummary(res)
+                    renderHistorySummary(hist)
+                }
             } catch (err: Exception) {
                 runOnUiThread { paperText.text = "Compra bloqueada: ${err.message}" }
             }
@@ -568,12 +797,16 @@ class MainActivity : AppCompatActivity() {
         }
         Thread {
             try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
                 val res = JSONObject(
-                    ensurePython().getModule("ti_engine")
-                        .callAttr("execute_paper_sell_cycle", dbDirPath(), pair, refPrice)
-                        .toString()
+                    mod.callAttr("execute_paper_sell_cycle", dbDir, pair, refPrice).toString()
                 )
-                runOnUiThread { renderPaperSummary(res) }
+                val hist = JSONObject(mod.callAttr("get_paper_history", dbDir, 10).toString())
+                runOnUiThread {
+                    renderPaperSummary(res)
+                    renderHistorySummary(hist)
+                }
             } catch (err: Exception) {
                 runOnUiThread { paperText.text = "Venta bloqueada: ${err.message}" }
             }
@@ -592,19 +825,42 @@ class MainActivity : AppCompatActivity() {
     private fun resetVirtualAccount() {
         Thread {
             try {
-                val res = JSONObject(
-                    ensurePython().getModule("ti_engine")
-                        .callAttr("reset_paper_account", dbDirPath(), 10000.0)
-                        .toString()
-                )
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val res = JSONObject(mod.callAttr("reset_paper_account", dbDir, 10000.0).toString())
+                val hist = JSONObject(mod.callAttr("get_paper_history", dbDir, 10).toString())
                 runOnUiThread {
                     renderPaperSummary(res)
+                    renderHistorySummary(hist)
                     Toast.makeText(this, "Cartera PAPER reiniciada a 10.000 USDT.", Toast.LENGTH_SHORT).show()
                 }
             } catch (err: Exception) {
                 runOnUiThread { paperText.text = "Error reiniciando PAPER: ${err.message}" }
             }
         }.start()
+    }
+
+    private fun renderHistorySummary(hist: JSONObject) {
+        if (!hist.optBoolean("hasAccount")) {
+            historyText.text = "HISTORIAL DE FILLS (paper.db v2)\nSin cuenta virtual creada aún."
+            return
+        }
+        val total = hist.optInt("totalFills", 0)
+        val fills = hist.optJSONArray("fills")
+        if (fills == null || fills.length() == 0) {
+            historyText.text = "HISTORIAL DE FILLS (paper.db v2)\nSin operaciones simuladas aún."
+            return
+        }
+        val lines = StringBuilder("ÚLTIMOS FILLS (total: $total)\n")
+        for (i in 0 until fills.length()) {
+            val f = fills.getJSONObject(i)
+            val side = if (f.optString("side") == "buy") "COMPRA" else "VENTA"
+            val cost = f.optDouble("fee", 0.0) + f.optDouble("slippageCost", 0.0)
+            val ts = f.optString("executedAt", "").take(19).replace("T", " ")
+            lines.append("• [$side] ${f.optString("pair")} ${f.optDouble("quantity")} @ ${f.optDouble("fillPrice")}\n")
+            lines.append("  Coste: ${String.format(java.util.Locale.US, "%.4f", cost)} USDT · $ts\n")
+        }
+        historyText.text = lines.toString().trim()
     }
 
     private fun runLightweightCheck() {
@@ -622,20 +878,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderPaperSummary(paper: JSONObject) {
+        lastPaperSummary = paper
         if (!paper.optBoolean("hasAccount")) {
             paperText.text = "CARTERA PAPER · Sin cuenta virtual.\nPulsa 'Crear cartera PAPER' (no usa dinero real)."
             return
         }
         val eq = paper.getJSONObject("invariant")
         val pos = paper.getJSONArray("openPositions")
+        val cash = paper.optDouble("availableCash", 0.0)
+        val costRate = 0.0015 // comisión 0.10% + deslizamiento 0.05% por lado
+        var totalMv = 0.0
+        var totalExitCost = 0.0
+        var totalUnrealized = 0.0
+        var missingMark = false
         val posLines = StringBuilder()
+
         for (i in 0 until pos.length()) {
             val p = pos.getJSONObject(i)
-            posLines.append("  • ${p.optString("pair")}: ${p.optDouble("quantity")} @ ${p.optDouble("avgEntryPrice")}\n")
+            val pPair = p.optString("pair")
+            val qty = p.optDouble("quantity", 0.0)
+            val entry = p.optDouble("avgEntryPrice", 0.0)
+            val mark = lastLivePrices[pPair]
+            if (mark != null && mark > 0.0) {
+                val mv = qty * mark
+                val entryCost = qty * entry * costRate
+                val exitCost = mv * costRate
+                val netUnr = (mark - entry) * qty - entryCost - exitCost
+                totalMv += mv
+                totalExitCost += exitCost
+                totalUnrealized += netUnr
+                val sign = if (netUnr >= 0.0) "+" else ""
+                val unrStr = String.format(java.util.Locale.US, "%s%.2f", sign, netUnr)
+                posLines.append("  • $pPair: $qty @ $entry (flotante neto: $unrStr USDT)\n")
+            } else {
+                missingMark = true
+                posLines.append("  • $pPair: $qty @ $entry (analiza $pPair para valorar)\n")
+            }
         }
         paperText.text = buildString {
             append("CARTERA PAPER (${paper.optString("name")})\n")
-            append("Efectivo disponible: ${paper.optDouble("availableCash")} USDT\n")
+            append("Efectivo disponible: $cash USDT\n")
+            if (pos.length() > 0 && !missingMark) {
+                val estEquity = cash + totalMv - totalExitCost
+                val sign = if (totalUnrealized >= 0.0) "+" else ""
+                append("Patrimonio est. (tras salida): ${String.format(java.util.Locale.US, "%.2f", estEquity)} USDT (flotante ${sign}${String.format(java.util.Locale.US, "%.2f", totalUnrealized)})\n")
+            }
             append("Costes acumulados: ${paper.optDouble("totalCosts")} USDT · PnL realizado: ${paper.optDouble("realizedPnlTotal")} USDT\n")
             append("Fills: ${paper.optInt("fillsCount")} · Abiertas: ${pos.length()} · Cerradas: ${paper.optInt("closedPositionsCount")}\n")
             if (posLines.isNotEmpty()) append(posLines.toString())
@@ -656,20 +943,38 @@ class MainActivity : AppCompatActivity() {
         automationText.text = lines.toString().trim()
     }
 
+    private fun renderAuditSummary(aud: JSONObject) {
+        val total = aud.optInt("totalCount", 0)
+        val events = aud.optJSONArray("events")
+        if (events == null || events.length() == 0) {
+            auditText.text = "AUDITORÍA (security.db v2)\nSin eventos registrados aún."
+            return
+        }
+        val lines = StringBuilder("AUDITORÍA (total: $total eventos)\n")
+        for (i in 0 until events.length()) {
+            val e = events.getJSONObject(i)
+            val ts = e.optString("timestamp", "").take(19).replace("T", " ")
+            lines.append("• [${e.optString("severity")}] ${e.optString("category")} · $ts\n")
+            lines.append("  ${e.optString("message")}\n")
+        }
+        auditText.text = lines.toString().trim()
+    }
+
     private fun runWalkForwardEval() {
         val pair = selectedPair
+        val evalTf = selectedEvalTf
         runOnUiThread {
-            evidenceText.text = "Evaluando 3 estrategias (EMA 9/21, RSI 14, Bollinger 20) en $pair (1h · 500 velas cerradas)..."
+            evidenceText.text = "Evaluando 3 estrategias (EMA 9/21, RSI 14, Bollinger 20) en $pair ($evalTf · 500 velas cerradas)..."
         }
         Thread {
             try {
                 val mod = ensurePython().getModule("ti_engine")
                 val dbDir = dbDirPath()
-                val res = JSONObject(mod.callAttr("run_strategy_suite_evaluation", dbDir, pair, "1h").toString())
+                val res = JSONObject(mod.callAttr("run_strategy_suite_evaluation", dbDir, pair, evalTf).toString())
                 val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
                 runOnUiThread {
                     if (!res.optBoolean("available")) {
-                        evidenceText.text = "EVALUACIÓN NO DISPONIBLE ($pair)\n${res.optString("error")}"
+                        evidenceText.text = "EVALUACIÓN NO DISPONIBLE ($pair · $evalTf)\n${res.optString("error")}"
                         return@runOnUiThread
                     }
                     renderEvidenceSummary(ev)

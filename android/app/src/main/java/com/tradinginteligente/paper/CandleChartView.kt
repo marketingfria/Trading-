@@ -29,6 +29,7 @@ class CandleChartView(context: Context) : View(context) {
     )
 
     private var pairLabel: String = "BTC/USDT"
+    private var timeframeLabel: String = "15m"
     private var candles: List<Candle> = emptyList()
     private var ema20: List<Double?> = emptyList()
     private var ema50: List<Double?> = emptyList()
@@ -111,8 +112,9 @@ class CandleChartView(context: Context) : View(context) {
     private val ema50Path = Path()
     private val badgeRect = RectF()
 
-    fun setData(pair: String, chartJson: JSONObject?) {
+    fun setData(pair: String, chartJson: JSONObject?, timeframe: String = "15m") {
         pairLabel = pair
+        timeframeLabel = timeframe
         if (chartJson == null) {
             candles = emptyList()
             ema20 = emptyList()
@@ -180,9 +182,9 @@ class CandleChartView(context: Context) : View(context) {
 
         val headerY = pad + dp(10f)
         val titleText = if (candles.isEmpty()) {
-            "$pairLabel · 15m"
+            "$pairLabel · $timeframeLabel"
         } else {
-            "$pairLabel · 15m · últimas ${candles.size} velas cerradas"
+            "$pairLabel · $timeframeLabel · últimas ${candles.size} velas cerradas"
         }
         canvas.drawText(titleText, pad, headerY, headerPaint)
 

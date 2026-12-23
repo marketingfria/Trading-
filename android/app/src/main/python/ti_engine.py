@@ -556,6 +556,180 @@ def get_paper_summary(base_dir: str) -> str:
         conn.close()
 
 
+def get_paper_history(base_dir: str, limit: int = 10) -> str:
+    """Devuelve los últimos fills PAPER registrados en paper.db (sin modificar nada)."""
+    safe_limit = max(1, min(int(limit), 50))
+    conn = _open_db(base_dir, "paper")
+    try:
+        acc = conn.execute("SELECT id FROM paper_accounts LIMIT 1").fetchone()
+        if not acc:
+            return json.dumps({"hasAccount": False, "totalFills": 0, "fills": []}, ensure_ascii=False)
+        acc_id = acc[0]
+        total = conn.execute(
+            "SELECT COUNT(*) FROM paper_fills WHERE account_id = ?", (acc_id,)
+        ).fetchone()[0]
+        rows = conn.execute(
+            """SELECT executed_at, pair, side, quantity, fill_price, gross_notional, fee, slippage_cost
+               FROM paper_fills WHERE account_id = ?
+               ORDER BY executed_at DESC LIMIT ?""",
+            (acc_id, safe_limit),
+        ).fetchall()
+        return json.dumps(
+            {
+                "hasAccount": True,
+                "totalFills": total,
+                "fills": [
+                    {
+                        "executedAt": r[0],
+                        "pair": r[1],
+                        "side": r[2],
+                        "quantity": round(float(r[3]), 8),
+                        "fillPrice": round(float(r[4]), 4),
+                        "grossNotional": round(float(r[5]), 2),
+                        "fee": round(float(r[6]), 4),
+                        "slippageCost": round(float(r[7]), 4),
+                    }
+                    for r in rows
+                ],
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        conn.close()
+
+
+def compute_paper_equity_snapshot(base_dir: str, prices_json: str) -> str:
+    """Calcula patrimonio estimado y PnL flotante neto (exactamente igual al cierre real PAPER) sin modificar paper.db."""
+    paper = json.loads(get_paper_summary(base_dir))
+    if not paper.get("hasAccount"):
+        return json.dumps({"hasAccount": False}, ensure_ascii=False)
+
+    try:
+        raw_prices = json.loads(prices_json) if prices_json else {}
+        if not isinstance(raw_prices, dict):
+            raw_prices = {}
+    except Exception:
+        raw_prices = {}
+
+    cost_rate = COMMISSION_RATE + SLIPPAGE_RATE
+    cash = float(paper["availableCash"])
+    total_mv = 0.0
+    total_exit_cost = 0.0
+    total_net_unrealized = 0.0
+    valued_count = 0
+    unvalued_count = 0
+    details: list[dict[str, Any]] = []
+
+    for p in paper["openPositions"]:
+        pair = p["pair"]
+        qty = float(p["quantity"])
+        avg_entry = float(p["avgEntryPrice"])
+        raw_price = raw_prices.get(pair)
+        mark = float(raw_price) if isinstance(raw_price, (int, float)) and raw_price > 0 else None
+        if mark is None:
+            unvalued_count += 1
+            details.append({"pair": pair, "quantity": qty, "avgEntryPrice": avg_entry, "markPrice": None, "netUnrealizedPnl": None})
+            continue
+        mv = qty * mark
+        entry_cost = qty * avg_entry * cost_rate
+        exit_cost = mv * cost_rate
+        net_unrealized = (mark - avg_entry) * qty - entry_cost - exit_cost
+        total_mv += mv
+        total_exit_cost += exit_cost
+        total_net_unrealized += net_unrealized
+        valued_count += 1
+        details.append(
+            {
+                "pair": pair,
+                "quantity": qty,
+                "avgEntryPrice": avg_entry,
+                "markPrice": round(mark, 4),
+                "marketValue": round(mv, 2),
+                "netUnrealizedPnl": round(net_unrealized, 4),
+            }
+        )
+
+    estimated_equity = cash + total_mv - total_exit_cost if unvalued_count == 0 else None
+    return json.dumps(
+        {
+            "hasAccount": True,
+            "availableCash": round(cash, 2),
+            "valuedPositionsCount": valued_count,
+            "unvaluedPositionsCount": unvalued_count,
+            "marketValueTotal": round(total_mv, 2),
+            "estimatedExitCosts": round(total_exit_cost, 4),
+            "netUnrealizedPnl": round(total_net_unrealized, 4),
+            "estimatedEquity": round(estimated_equity, 2) if estimated_equity is not None else None,
+            "positions": details,
+        },
+        ensure_ascii=False,
+    )
+
+
+def check_paper_order_risk(
+    base_dir: str,
+    pair: str,
+    notional_usdt: float,
+    ref_price: float,
+    max_pair_pct: float = 0.25,
+    max_total_pct: float = 0.60,
+) -> str:
+    """Evalúa riesgo pre-orden PAPER (efectivo, tope 25% por par y 60% exposición total) sin modificar paper.db."""
+    if pair not in ALLOWED_PAIRS:
+        return json.dumps({"ok": False, "insufficientCash": False, "requiresOverride": False, "reasons": ["Par no permitido."]}, ensure_ascii=False)
+    if notional_usdt <= 0 or ref_price <= 0:
+        return json.dumps({"ok": False, "insufficientCash": False, "requiresOverride": False, "reasons": ["Monto y precio deben ser positivos."]}, ensure_ascii=False)
+
+    paper = json.loads(get_paper_summary(base_dir))
+    if not paper.get("hasAccount"):
+        return json.dumps({"ok": False, "insufficientCash": False, "requiresOverride": False, "reasons": ["Crea primero una cartera PAPER virtual."]}, ensure_ascii=False)
+
+    cash = float(paper["availableCash"])
+    fee = float(notional_usdt) * COMMISSION_RATE
+    slippage = float(notional_usdt) * SLIPPAGE_RATE
+    total_debit = float(notional_usdt) + fee + slippage
+
+    pair_basis = 0.0
+    total_basis = 0.0
+    for p in paper["openPositions"]:
+        pos_val = float(p["quantity"]) * float(p["avgEntryPrice"])
+        total_basis += pos_val
+        if p["pair"] == pair:
+            pair_basis += pos_val
+
+    equity_basis = max(cash + total_basis, 1e-9)
+    proj_pair_pct = ((pair_basis + float(notional_usdt)) / equity_basis) * 100.0
+    proj_total_pct = ((total_basis + float(notional_usdt)) / equity_basis) * 100.0
+
+    reasons: list[str] = []
+    insufficient = total_debit > cash + 1e-9
+    if insufficient:
+        reasons.append(f"Efectivo insuficiente: requiere {total_debit:.2f} USDT (disponible {cash:.2f} USDT).")
+    exceeds_pair = (pair_basis + float(notional_usdt)) / equity_basis > max_pair_pct + 1e-9
+    if exceeds_pair:
+        reasons.append(f"Exposición en {pair} subiría a {proj_pair_pct:.1f}% (límite {max_pair_pct * 100:.0f}%).")
+    exceeds_total = (total_basis + float(notional_usdt)) / equity_basis > max_total_pct + 1e-9
+    if exceeds_total:
+        reasons.append(f"Exposición total subiría a {proj_total_pct:.1f}% (límite {max_total_pct * 100:.0f}%).")
+
+    return json.dumps(
+        {
+            "ok": len(reasons) == 0,
+            "insufficientCash": insufficient,
+            "requiresOverride": (not insufficient) and (exceeds_pair or exceeds_total),
+            "pair": pair,
+            "notionalUsdt": round(float(notional_usdt), 2),
+            "totalDebitUsdt": round(total_debit, 2),
+            "pairExposurePct": round(proj_pair_pct, 1),
+            "totalExposurePct": round(proj_total_pct, 1),
+            "maxPairPct": round(max_pair_pct * 100.0, 1),
+            "maxTotalPct": round(max_total_pct * 100.0, 1),
+            "reasons": reasons,
+        },
+        ensure_ascii=False,
+    )
+
+
 def execute_paper_buy_cycle(base_dir: str, pair: str, notional_usdt: float, ref_price: float) -> str:
     """Ciclo atómico PAPER: intención → orden → fill → posición → validación contable antes de COMMIT."""
     if pair not in ALLOWED_PAIRS:
@@ -1074,6 +1248,14 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
         lines.append(
             f"- Ecuación contable: {'CUADRADA' if eq['balanced'] else 'ERROR'} (dif {eq['difference']})"
         )
+        hist = json.loads(get_paper_history(base_dir, 5))
+        if hist["fills"]:
+            lines.append("- Últimos fills:")
+            for fl in hist["fills"]:
+                cost_fl = round(fl["fee"] + fl["slippageCost"], 4)
+                lines.append(
+                    f"  * [{fl['side'].upper()}] {fl['pair']} {fl['quantity']} @ {fl['fillPrice']} (coste {cost_fl} USDT) · {fl['executedAt']}"
+                )
 
     lines.append("")
     lines.append("[AUTOMATIZACIÓN WORKMANAGER]")
@@ -1141,6 +1323,17 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
         lines.append(
             f"- Fecha: {bk.get('createdAt')} | Cifrado externo: {'SI' if bk.get('encrypted') else 'NO (solo almacenamiento privado)'}"
         )
+
+    audit = json.loads(get_audit_log_summary(base_dir, 8))
+    lines.append("")
+    lines.append("[AUDITORÍA RECIENTE]")
+    if not audit["events"]:
+        lines.append("- Sin eventos de auditoría registrados aún.")
+    else:
+        for ev_row in audit["events"]:
+            lines.append(
+                f"- [{ev_row['severity']}] {ev_row['category']} · {ev_row['timestamp']}: {ev_row['message']}"
+            )
 
     return "\n".join(lines)
 
@@ -1262,6 +1455,7 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
     symbol = ALLOWED_PAIRS[pair]
     now_ms = int(time.time() * 1000)
     tf_results: dict[str, dict[str, Any]] = {}
+    chart_by_tf: dict[str, dict[str, Any]] = {}
     chart_payload: dict[str, Any] = {"candles": [], "ema20": [], "ema50": []}
 
     try:
@@ -1284,8 +1478,10 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
             ]
             filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms)
             tech = ti_indicators.analyze_technicals(filtered["candles"])
+            tf_chart = build_chart_series(filtered["candles"], max_bars=48)
+            chart_by_tf[interval] = tf_chart
             if interval == "15m":
-                chart_payload = build_chart_series(filtered["candles"], max_bars=48)
+                chart_payload = tf_chart
             tf_results[interval] = {
                 "closedCount": len(filtered["candles"]),
                 "freshnessOk": filtered["freshnessOk"],
@@ -1305,6 +1501,7 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
                 "alignment": supervisor["alignment"],
                 "timeframes": tf_results,
                 "chart": chart_payload,
+                "chartByTimeframe": chart_by_tf,
                 "supervisor": supervisor,
                 "decision": "WAIT",
                 "execution": "NOT_AUTHORIZED",
@@ -1717,3 +1914,34 @@ def restore_backup_json(base_dir: str, backup_dir: str) -> str:
 
 def get_backup_summary_json(backup_dir: str) -> str:
     return json.dumps(ti_backup.get_backup_summary(backup_dir), ensure_ascii=False)
+
+
+def get_audit_log_summary(base_dir: str, limit: int = 12) -> str:
+    """Devuelve los últimos eventos de auditoría de security.db (sin secretos)."""
+    safe_limit = max(1, min(int(limit), 50))
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        total = sec_conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+        rows = sec_conn.execute(
+            """SELECT timestamp, category, severity, message, detail
+               FROM audit_events ORDER BY timestamp DESC LIMIT ?""",
+            (safe_limit,),
+        ).fetchall()
+        return json.dumps(
+            {
+                "totalCount": total,
+                "events": [
+                    {
+                        "timestamp": r[0],
+                        "category": r[1],
+                        "severity": r[2],
+                        "message": r[3],
+                        "detail": r[4],
+                    }
+                    for r in rows
+                ],
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        sec_conn.close()

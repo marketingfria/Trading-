@@ -539,6 +539,105 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertIn("racha ", report)
             self.assertIn("SR ", report)
 
+    def test_audit_log_summary_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            empty = json.loads(ti_engine.get_audit_log_summary(tmp, 10))
+            self.assertEqual(empty["totalCount"], 0)
+            self.assertEqual(empty["events"], [])
+
+            ti_engine.create_paper_account(tmp, "AudTest", 10000.0)
+            ti_engine.reset_paper_account(tmp, 10000.0)
+            ti_engine.run_scheduled_job(tmp, "job-lightweight-check", "lightweight_check", "BTC/USDT", "manual")
+
+            summary = json.loads(ti_engine.get_audit_log_summary(tmp, 1))
+            self.assertEqual(summary["totalCount"], 2)
+            self.assertEqual(len(summary["events"]), 1)
+            self.assertEqual(summary["events"][0]["category"], "automation")
+
+            # Bounds clamping (never raises on extreme limits)
+            clamped = json.loads(ti_engine.get_audit_log_summary(tmp, 999))
+            self.assertEqual(len(clamped["events"]), 2)
+
+            report = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+            self.assertIn("[AUDITORÍA RECIENTE]", report)
+            self.assertIn("automation", report)
+            self.assertIn("paper", report)
+
+    def test_equity_snapshot_matches_actual_sell_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "EqTest", 10000.0)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0)
+
+            # Without live price, estimatedEquity MUST stay None (never invent stale prices)
+            no_px = json.loads(ti_engine.compute_paper_equity_snapshot(tmp, "{}"))
+            self.assertEqual(no_px["unvaluedPositionsCount"], 1)
+            self.assertIsNone(no_px["estimatedEquity"])
+
+            # At 52000 mark price, snapshot MUST match actual execute_paper_sell_cycle exactly
+            snap = json.loads(ti_engine.compute_paper_equity_snapshot(tmp, json.dumps({"BTC/USDT": 52000.0})))
+            closed = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 52000.0))
+
+            self.assertEqual(snap["valuedPositionsCount"], 1)
+            self.assertEqual(snap["unvaluedPositionsCount"], 0)
+            self.assertAlmostEqual(snap["netUnrealizedPnl"], closed["realizedPnlTotal"], places=2)
+            self.assertAlmostEqual(snap["estimatedEquity"], closed["availableCash"], places=2)
+
+    def test_check_paper_order_risk_caps_and_insufficient_cash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "RiskTest", 1000.0)
+
+            # 200 USDT out of 1000 -> 20% <= 25% OK
+            ok_chk = json.loads(ti_engine.check_paper_order_risk(tmp, "BTC/USDT", 200.0, 50000.0))
+            self.assertTrue(ok_chk["ok"])
+            self.assertFalse(ok_chk["requiresOverride"])
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 200.0, 50000.0)
+
+            # Another 100 USDT in BTC -> ~30% > 25% pair cap (requires override, not insufficient cash)
+            pair_cap = json.loads(ti_engine.check_paper_order_risk(tmp, "BTC/USDT", 100.0, 50000.0))
+            self.assertFalse(pair_cap["ok"])
+            self.assertTrue(pair_cap["requiresOverride"])
+            self.assertFalse(pair_cap["insufficientCash"])
+
+            # 500 USDT across ETH + SOL pushes total > 60%
+            ti_engine.execute_paper_buy_cycle(tmp, "ETH/USDT", 250.0, 3000.0)
+            total_cap = json.loads(ti_engine.check_paper_order_risk(tmp, "SOL/USDT", 200.0, 150.0))
+            self.assertFalse(total_cap["ok"])
+            self.assertTrue(total_cap["requiresOverride"])
+
+            # 900 USDT exceeds remaining cash -> blocked cleanly (no override)
+            cash_blk = json.loads(ti_engine.check_paper_order_risk(tmp, "SOL/USDT", 900.0, 150.0))
+            self.assertFalse(cash_blk["ok"])
+            self.assertTrue(cash_blk["insufficientCash"])
+            self.assertFalse(cash_blk["requiresOverride"])
+
+    def test_paper_history_ordering_clamping_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            empty = json.loads(ti_engine.get_paper_history(tmp, 10))
+            self.assertFalse(empty["hasAccount"])
+            self.assertEqual(empty["totalFills"], 0)
+
+            ti_engine.create_paper_account(tmp, "HistTest", 10000.0)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 250.0, 50000.0)
+            ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 51000.0)
+
+            limited = json.loads(ti_engine.get_paper_history(tmp, 1))
+            self.assertTrue(limited["hasAccount"])
+            self.assertEqual(limited["totalFills"], 2)
+            self.assertEqual(len(limited["fills"]), 1)
+            self.assertEqual(limited["fills"][0]["side"], "sell")
+
+            clamped = json.loads(ti_engine.get_paper_history(tmp, 999))
+            self.assertEqual(len(clamped["fills"]), 2)
+
+            report = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+            self.assertIn("- Últimos fills:", report)
+            self.assertIn("[SELL]", report)
+            self.assertIn("[BUY]", report)
+
 
 if __name__ == "__main__":
     unittest.main()

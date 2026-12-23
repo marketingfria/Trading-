@@ -12,7 +12,7 @@ android {
         applicationId = "com.tradinginteligente.paper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10009
+        versionCode = 10013
         versionName = "1.0.0"
 
         ndk {
