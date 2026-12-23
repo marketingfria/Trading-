@@ -23,6 +23,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+import ti_backup
 import ti_evaluation
 import ti_indicators
 
@@ -1108,6 +1109,23 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
                     f"  * {sp_name}: {sp['trades']} ops | neto {sp['netReturnPct']}% | PF {sp['profitFactor']} | DD {sp['maxDrawdownPct']}%"
                 )
 
+    backup_dir = os.path.join(os.path.dirname(os.path.abspath(base_dir)), "backups")
+    bk = ti_backup.get_backup_summary(backup_dir)
+    lines.append("")
+    lines.append("[RESPALDO LOCAL]")
+    if not bk.get("hasBackup"):
+        lines.append("- Sin respaldo local creado aún.")
+    elif bk.get("error"):
+        lines.append(f"- Estado respaldo: ERROR ({bk['error']})")
+    else:
+        sha_short = (bk.get("manifestSha256") or "")[:12]
+        lines.append(
+            f"- Archivo: {bk['fileName']} | {bk['backupFileBytes']} B | SHA-256: {sha_short}..."
+        )
+        lines.append(
+            f"- Fecha: {bk.get('createdAt')} | Cifrado externo: {'SI' if bk.get('encrypted') else 'NO (solo almacenamiento privado)'}"
+        )
+
     return "\n".join(lines)
 
 
@@ -1509,3 +1527,58 @@ def get_evidence_summary(base_dir: str) -> str:
         )
     finally:
         ev_conn.close()
+
+
+def _log_backup_audit(base_dir: str, severity: str, message: str, detail: str) -> None:
+    try:
+        sec_conn = _open_db(base_dir, "security")
+        try:
+            sec_conn.execute(
+                """INSERT INTO audit_events (id, timestamp, category, severity, message, detail)
+                   VALUES (?, ?, 'backup', ?, ?, ?)""",
+                (_make_id("aud"), _now_iso(), severity, message, detail),
+            )
+            sec_conn.commit()
+        finally:
+            sec_conn.close()
+    except Exception:
+        pass
+
+
+def create_backup_json(base_dir: str, backup_dir: str) -> str:
+    res = ti_backup.create_local_backup(base_dir, backup_dir)
+    _log_backup_audit(
+        base_dir,
+        "info",
+        "Respaldo local SHA-256 creado",
+        f"{res['fileName']} ({res['backupFileBytes']} B) · {res['manifestSha256'][:12]}...",
+    )
+    return json.dumps(res, ensure_ascii=False)
+
+
+def verify_backup_json(backup_dir: str) -> str:
+    backup_path = os.path.join(backup_dir, ti_backup.BACKUP_FILENAME)
+    return json.dumps(ti_backup.verify_local_backup(backup_path), ensure_ascii=False)
+
+
+def restore_backup_json(base_dir: str, backup_dir: str) -> str:
+    res = ti_backup.restore_local_backup(base_dir, backup_dir)
+    if res.get("ok"):
+        _log_backup_audit(
+            base_dir,
+            "warning",
+            "Restauración atómica desde respaldo local",
+            f"{res['restoredFrom']} · {res['manifestSha256'][:12]}...",
+        )
+    else:
+        _log_backup_audit(
+            base_dir,
+            "critical",
+            "Restauración rechazada",
+            res.get("error", "Error desconocido."),
+        )
+    return json.dumps(res, ensure_ascii=False)
+
+
+def get_backup_summary_json(backup_dir: str) -> str:
+    return json.dumps(ti_backup.get_backup_summary(backup_dir), ensure_ascii=False)

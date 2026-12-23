@@ -386,6 +386,59 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertIn("out_of_sample:", report)
             self.assertIn("holdout:", report)
 
+    def test_local_backup_verify_tamper_and_restore(self):
+        with tempfile.TemporaryDirectory() as root:
+            db_dir = os.path.join(root, "sqlite")
+            backup_dir = os.path.join(root, "backups")
+
+            ti_engine.initialize_and_diagnose(db_dir)
+            ti_engine.create_paper_account(db_dir, "BackupTest", 10000.0)
+            ti_engine.execute_paper_buy_cycle(db_dir, "BTC/USDT", 500.0, 50000.0)
+
+            created = json.loads(ti_engine.create_backup_json(db_dir, backup_dir))
+            self.assertTrue(created["ok"])
+            self.assertFalse(created["encrypted"])
+            self.assertTrue(os.path.exists(created["path"]))
+
+            verified = json.loads(ti_engine.verify_backup_json(backup_dir))
+            self.assertTrue(verified["ok"])
+            self.assertEqual(set(verified["databases"].keys()), {"paper", "evidence", "security"})
+
+            # Reset live wallet to 2500.0, then restore and confirm exact recovery of 9499.25 + 1 fill
+            ti_engine.reset_paper_account(db_dir, 2500.0)
+            wiped = json.loads(ti_engine.get_paper_summary(db_dir))
+            self.assertEqual(wiped["availableCash"], 2500.0)
+            self.assertEqual(wiped["fillsCount"], 0)
+
+            restored = json.loads(ti_engine.restore_backup_json(db_dir, backup_dir))
+            self.assertTrue(restored["ok"])
+            self.assertTrue(restored["preRestoreSaved"])
+
+            after = json.loads(ti_engine.get_paper_summary(db_dir))
+            self.assertEqual(after["availableCash"], 9499.25)
+            self.assertEqual(after["fillsCount"], 1)
+            self.assertTrue(after["invariant"]["balanced"])
+
+            # Verify diagnostic export includes [RESPALDO LOCAL]
+            report = ti_engine.build_diagnostic_export(db_dir, "BTC/USDT")
+            self.assertIn("[RESPALDO LOCAL]", report)
+            self.assertIn("SHA-256:", report)
+
+            # Tamper with manifest hash -> MUST reject verification and restore cleanly without mutating live DB
+            with open(created["path"], "r", encoding="utf-8") as f:
+                tampered = json.load(f)
+            tampered["payload"]["totalRawBytes"] += 1
+            with open(created["path"], "w", encoding="utf-8") as f:
+                json.dump(tampered, f)
+
+            bad_verify = json.loads(ti_engine.verify_backup_json(backup_dir))
+            self.assertFalse(bad_verify["ok"])
+            bad_restore = json.loads(ti_engine.restore_backup_json(db_dir, backup_dir))
+            self.assertFalse(bad_restore["ok"])
+
+            still_intact = json.loads(ti_engine.get_paper_summary(db_dir))
+            self.assertEqual(still_intact["availableCash"], 9499.25)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var paperText: TextView
     private lateinit var automationText: TextView
     private lateinit var evidenceText: TextView
+    private lateinit var backupText: TextView
     private lateinit var marketBtn: Button
     private lateinit var evalBtn: Button
     private lateinit var buyPaperBtn: Button
@@ -118,6 +119,15 @@ class MainActivity : AppCompatActivity() {
             setTextIsSelectable(true)
         }
 
+        backupText = TextView(this).apply {
+            text = "RESPALDO LOCAL (SHA-256) · Sin copia aún"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+            setLineSpacing(6f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
         val pairRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -147,6 +157,46 @@ class MainActivity : AppCompatActivity() {
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
         val resetPaperBtn = makeButton("Reiniciar cartera PAPER (10.000 USDT)", "#7C2D12") { confirmResetPaper() }
         val lightJobBtn = makeButton("Ejecutar comprobación ligera (WorkManager)", "#475569") { runLightweightCheck() }
+        val backupRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bkCreateBtn = Button(this).apply {
+            text = "Respaldar"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F766E"))
+                cornerRadius = 12f
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 }
+            setOnClickListener { createBackupNow() }
+        }
+        val bkVerifyBtn = Button(this).apply {
+            text = "Verificar"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1E40AF"))
+                cornerRadius = 12f
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 }
+            setOnClickListener { verifyBackupNow() }
+        }
+        val bkRestoreBtn = Button(this).apply {
+            text = "Restaurar"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#9A3412"))
+                cornerRadius = 12f
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { confirmRestoreBackup() }
+        }
+        backupRow.addView(bkCreateBtn)
+        backupRow.addView(bkVerifyBtn)
+        backupRow.addView(bkRestoreBtn)
         copyReportBtn = makeButton("Copiar resultados para revisar", "#0E7490") { copyDiagnosticReport() }
 
         root.addView(title)
@@ -163,6 +213,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(14))
         root.addView(makeCard(listOf(evidenceText)))
         root.addView(makeSpacer(14))
+        root.addView(makeCard(listOf(backupText)))
+        root.addView(makeSpacer(14))
         root.addView(makeCard(listOf(automationText)))
         root.addView(makeSpacer(18))
         root.addView(diagBtn)
@@ -178,6 +230,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(sellPaperBtn)
         root.addView(makeSpacer(10))
         root.addView(resetPaperBtn)
+        root.addView(makeSpacer(10))
+        root.addView(backupRow)
         root.addView(makeSpacer(10))
         root.addView(lightJobBtn)
 
@@ -247,6 +301,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun dbDirPath(): String = File(filesDir, "sqlite").absolutePath
 
+    private fun backupDirPath(): String = File(filesDir, "backups").absolutePath
+
     private fun runLocalEngine() {
         Thread {
             try {
@@ -257,6 +313,7 @@ class MainActivity : AppCompatActivity() {
                 val paper = JSONObject(mod.callAttr("get_paper_summary", dbDir).toString())
                 val auto = JSONObject(mod.callAttr("get_automation_summary", dbDir).toString())
                 val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
+                val bk = JSONObject(mod.callAttr("get_backup_summary_json", backupDirPath()).toString())
 
                 runOnUiThread {
                     val state = report.optString("state", "UNKNOWN")
@@ -298,6 +355,7 @@ class MainActivity : AppCompatActivity() {
 
                     renderPaperSummary(paper)
                     renderEvidenceSummary(ev)
+                    renderBackupSummary(bk)
                     renderAutomationSummary(auto)
                 }
             } catch (err: Exception) {
@@ -544,6 +602,106 @@ class MainActivity : AppCompatActivity() {
             }
         }
         evidenceText.text = lines.toString().trim()
+    }
+
+    private fun renderBackupSummary(bk: JSONObject) {
+        if (!bk.optBoolean("hasBackup")) {
+            backupText.text = "RESPALDO LOCAL (SHA-256)\nSin copia creada aún. Pulsa 'Respaldar'."
+            return
+        }
+        if (bk.has("error") && !bk.isNull("error")) {
+            backupText.text = "RESPALDO LOCAL · ERROR\n${bk.optString("error")}"
+            return
+        }
+        val sha = bk.optString("manifestSha256", "").take(12)
+        backupText.text = buildString {
+            append("RESPALDO LOCAL (SQLite ×3 · SHA-256)\n")
+            append("Archivo: ${bk.optString("fileName")} (${bk.optLong("backupFileBytes")} B)\n")
+            append("Hash: $sha... · Cifrado externo: NO (privado app)\n")
+            append("Fecha: ${bk.optString("createdAt")}")
+        }
+    }
+
+    private fun createBackupNow() {
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("create_backup_json", dbDirPath(), backupDirPath())
+                        .toString()
+                )
+                val bk = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("get_backup_summary_json", backupDirPath())
+                        .toString()
+                )
+                runOnUiThread {
+                    renderBackupSummary(bk)
+                    val ok = res.optBoolean("ok")
+                    Toast.makeText(
+                        this,
+                        if (ok) "Respaldo local SHA-256 creado." else "Error creando respaldo.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (err: Exception) {
+                runOnUiThread { backupText.text = "Error creando respaldo: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun verifyBackupNow() {
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("verify_backup_json", backupDirPath())
+                        .toString()
+                )
+                runOnUiThread {
+                    if (res.optBoolean("ok")) {
+                        val sha = res.optString("manifestSha256", "").take(12)
+                        backupText.text = "RESPALDO VERIFICADO: OK\nSHA-256: $sha... · 3 bases SQLite íntegras."
+                        Toast.makeText(this, "Respaldo verificado OK.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        backupText.text = "VERIFICACIÓN FALLIDA\n${res.optString("error")}"
+                    }
+                }
+            } catch (err: Exception) {
+                runOnUiThread { backupText.text = "Error verificando respaldo: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun confirmRestoreBackup() {
+        AlertDialog.Builder(this)
+            .setTitle("Restaurar respaldo local")
+            .setMessage("Se verificará el hash SHA-256 y se restaurarán las 3 bases SQLite (guardando antes una copia de seguridad previa). ¿Continuar?")
+            .setPositiveButton("Sí, restaurar") { _, _ -> restoreBackupNow() }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun restoreBackupNow() {
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("restore_backup_json", dbDirPath(), backupDirPath())
+                        .toString()
+                )
+                runOnUiThread {
+                    if (res.optBoolean("ok")) {
+                        Toast.makeText(this, "Restauración completada OK.", Toast.LENGTH_SHORT).show()
+                        runLocalEngine()
+                    } else {
+                        backupText.text = "RESTAURACIÓN RECHAZADA\n${res.optString("error")}"
+                    }
+                }
+            } catch (err: Exception) {
+                runOnUiThread { backupText.text = "Error restaurando: ${err.message}" }
+            }
+        }.start()
     }
 
     private fun copyDiagnosticReport() {
