@@ -1222,7 +1222,7 @@ class MainActivity : AppCompatActivity() {
                     if (splits.has(key)) {
                         val s = splits.getJSONObject(key)
                         lines.append(
-                            "• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}% · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}% · exp ${s.optDouble("expectancyPct", 0.0)}% · racha ${s.optInt("maxConsecutiveLosses", 0)}\n"
+                            "• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}% (BH ${s.optDouble("buyHoldReturnPct", 0.0)}% · α ${s.optDouble("alphaVsHoldPct", 0.0)}%) · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}% · racha ${s.optInt("maxConsecutiveLosses", 0)}\n"
                         )
                     }
                 }

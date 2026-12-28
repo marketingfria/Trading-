@@ -829,6 +829,51 @@ class TestTiEnginePython(unittest.TestCase):
             audit = json.loads(ti_engine.get_audit_log_summary(tmp, 10))
             self.assertGreaterEqual(audit["totalCount"], 3)
 
+    def test_walk_forward_buy_and_hold_benchmark(self):
+        import ti_evaluation
+
+        interval_ms = 3_600_000
+        start = 1_700_000_000_000
+        # 120 monotonic upward candles (+100 per bar) so Buy & Hold return is strictly positive on every split
+        candles = []
+        for i in range(120):
+            base = 10000.0 + i * 100.0
+            candles.append(
+                {
+                    "openTime": start + i * interval_ms,
+                    "closeTime": start + (i + 1) * interval_ms - 1,
+                    "open": base,
+                    "high": base + 50.0,
+                    "low": base - 10.0,
+                    "close": base + 40.0,
+                    "volume": 25.0,
+                }
+            )
+        ev = ti_evaluation.evaluate_walk_forward(candles, fast=9, slow=21, commission_rate=0.001, slippage_rate=0.0005)
+        cost_side = 0.0015
+        splits = ti_evaluation.split_walk_forward(candles)
+        for name in ("in_sample", "out_of_sample", "holdout"):
+            sp = ev["splits"][name]
+            sc = splits[name]
+            expected_bh = round(
+                (((sc[-1]["close"] * (1.0 - cost_side)) / (sc[0]["open"] * (1.0 + cost_side))) - 1.0) * 100.0,
+                3,
+            )
+            self.assertAlmostEqual(sp["buyHoldReturnPct"], expected_bh, places=3)
+            self.assertGreater(sp["buyHoldReturnPct"], 0.0)
+            self.assertAlmostEqual(
+                sp["alphaVsHoldPct"],
+                round(sp["netReturnPct"] - sp["buyHoldReturnPct"], 3),
+                places=2,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.persist_walk_forward_evidence(tmp, "BTC/USDT", "1h", ev)
+            report = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+            self.assertIn(" | BH ", report)
+            self.assertIn(" | α ", report)
+
 
 if __name__ == "__main__":
     unittest.main()

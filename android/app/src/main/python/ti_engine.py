@@ -1489,8 +1489,10 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
                         streak = sp.get("maxConsecutiveLosses", 0)
                         exp_pct = sp.get("expectancyPct", 0.0)
                         sh = sp.get("sharpeLike", 0.0)
+                        bh = sp.get("buyHoldReturnPct", 0.0)
+                        alpha = sp.get("alphaVsHoldPct", 0.0)
                         lines.append(
-                            f"  * {sp_name}: {sp['trades']} ops | neto {sp['netReturnPct']}% | PF {sp['profitFactor']} | DD {sp['maxDrawdownPct']}% | exp {exp_pct}% | racha {streak} | SR {sh}"
+                            f"  * {sp_name}: {sp['trades']} ops | neto {sp['netReturnPct']}% | BH {bh}% | α {alpha}% | PF {sp['profitFactor']} | DD {sp['maxDrawdownPct']}% | exp {exp_pct}% | racha {streak} | SR {sh}"
                         )
         else:
             st = ev["latestStrategy"]

@@ -106,6 +106,8 @@ def _empty_split_metrics(candle_count: int) -> dict[str, Any]:
         "expectancyPct": 0.0,
         "maxConsecutiveLosses": 0,
         "sharpeLike": 0.0,
+        "buyHoldReturnPct": 0.0,
+        "alphaVsHoldPct": 0.0,
     }
 
 
@@ -115,10 +117,14 @@ def _compute_split_metrics(
     trade_returns_net: list[float],
     equity: float,
     max_dd: float,
+    buy_hold_pct: float = 0.0,
 ) -> dict[str, Any]:
     trades = len(trade_returns_net)
     if trades == 0:
-        return _empty_split_metrics(candle_count)
+        empty = _empty_split_metrics(candle_count)
+        empty["buyHoldReturnPct"] = round(buy_hold_pct, 3)
+        empty["alphaVsHoldPct"] = round(-buy_hold_pct, 3)
+        return empty
 
     wins = sum(1 for r in trade_returns_net if r > 0)
     gross_equity = 1.0
@@ -171,6 +177,8 @@ def _compute_split_metrics(
         "expectancyPct": round(expectancy, 3),
         "maxConsecutiveLosses": max_streak,
         "sharpeLike": sharpe_like,
+        "buyHoldReturnPct": round(buy_hold_pct, 3),
+        "alphaVsHoldPct": round(net_pct - buy_hold_pct, 3),
     }
 
 
@@ -222,7 +230,17 @@ def _run_long_only_signals(
         dd = (peak - equity) / peak if peak > 0 else 0.0
         max_dd = max(max_dd, dd)
 
-    return _compute_split_metrics(len(candles), trade_returns_gross, trade_returns_net, equity, max_dd)
+    # Benchmark Buy & Hold estricto dentro de este mismo bloque (con costes ida y vuelta)
+    buy_hold_pct = 0.0
+    if len(candles) >= 2:
+        bh_start = float(candles[0]["open"])
+        bh_end = float(candles[-1]["close"])
+        if bh_start > 0:
+            buy_hold_pct = (
+                ((bh_end * (1.0 - cost_per_side)) / (bh_start * (1.0 + cost_per_side))) - 1.0
+            ) * 100.0
+
+    return _compute_split_metrics(len(candles), trade_returns_gross, trade_returns_net, equity, max_dd, buy_hold_pct)
 
 
 def simulate_ema_crossover_split(
