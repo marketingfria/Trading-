@@ -592,6 +592,7 @@ def get_paper_history(base_dir: str, limit: int = 10) -> str:
                     for r in rows
                 ],
                 "stats": json.loads(get_paper_performance_stats(base_dir)),
+                "equityCurve": json.loads(get_paper_equity_curve(base_dir)),
             },
             ensure_ascii=False,
         )
@@ -1168,6 +1169,30 @@ def run_scheduled_job(
                 started_at,
             ),
         )
+        cfg_row = sec_conn.execute(
+            "SELECT enabled, pair FROM scheduled_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if cfg_row:
+            is_enabled = bool(cfg_row[0])
+            db_pair = cfg_row[1]
+            if trigger_source == "workmanager" and db_pair in ALLOWED_PAIRS:
+                safe_pair = db_pair
+            if trigger_source == "workmanager" and not is_enabled:
+                sec_conn.commit()
+                return json.dumps(
+                    {
+                        "executionId": None,
+                        "jobId": job_id,
+                        "kind": kind,
+                        "pair": safe_pair,
+                        "triggerSource": trigger_source,
+                        "status": "skipped",
+                        "summary": "Tarea pausada por el usuario (sin uso de red ni CPU).",
+                        "finishedAt": _now_iso(),
+                    },
+                    ensure_ascii=False,
+                )
         sec_conn.execute(
             """INSERT INTO job_executions (id, job_id, kind, trigger_source, status, started_at, summary)
                VALUES (?, ?, ?, ?, 'running', ?, 'En ejecución...')""",
@@ -1293,6 +1318,67 @@ def get_automation_summary(base_dir: str) -> str:
         )
     finally:
         sec_conn.close()
+
+
+def set_scheduled_job_enabled(base_dir: str, job_id: str, enabled: bool) -> str:
+    """Activa o pausa una tarea programada en security.db y audita el cambio."""
+    now = _now_iso()
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        _ensure_default_jobs(sec_conn, now)
+        row = sec_conn.execute("SELECT label FROM scheduled_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise ValueError("Tarea programada no encontrada.")
+        flag = 1 if bool(enabled) else 0
+        sec_conn.execute(
+            "UPDATE scheduled_jobs SET enabled = ?, updated_at = ? WHERE id = ?",
+            (flag, now, job_id),
+        )
+        sec_conn.execute(
+            """INSERT INTO audit_events (id, timestamp, category, severity, message, detail)
+               VALUES (?, ?, 'automation', 'info', ?, ?)""",
+            (
+                _make_id("aud"),
+                now,
+                f"Tarea {row[0]} {'reactivada' if flag else 'pausada'}",
+                f"job_id={job_id} · enabled={bool(flag)}",
+            ),
+        )
+        sec_conn.commit()
+    finally:
+        sec_conn.close()
+    return get_automation_summary(base_dir)
+
+
+def set_scheduled_job_pair(base_dir: str, job_id: str, pair: str) -> str:
+    """Actualiza el par objetivo de una tarea programada (BTC/ETH/SOL) y audita el cambio."""
+    if pair not in ALLOWED_PAIRS:
+        raise ValueError("Par no permitido. Usa BTC/USDT, ETH/USDT o SOL/USDT.")
+    now = _now_iso()
+    sec_conn = _open_db(base_dir, "security")
+    try:
+        _ensure_default_jobs(sec_conn, now)
+        row = sec_conn.execute("SELECT label FROM scheduled_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise ValueError("Tarea programada no encontrada.")
+        sec_conn.execute(
+            "UPDATE scheduled_jobs SET pair = ?, updated_at = ? WHERE id = ?",
+            (pair, now, job_id),
+        )
+        sec_conn.execute(
+            """INSERT INTO audit_events (id, timestamp, category, severity, message, detail)
+               VALUES (?, ?, 'automation', 'info', ?, ?)""",
+            (
+                _make_id("aud"),
+                now,
+                f"Par de tarea {row[0]} cambiado a {pair}",
+                f"job_id={job_id} · pair={pair}",
+            ),
+        )
+        sec_conn.commit()
+    finally:
+        sec_conn.close()
+    return get_automation_summary(base_dir)
 
 
 def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
@@ -2242,4 +2328,93 @@ def scan_all_pairs() -> str:
         },
         ensure_ascii=False,
     )
+
+
+def get_paper_equity_curve(base_dir: str) -> str:
+    """Devuelve la serie cronológica de patrimonio realizado (desde cierres PAPER) y drawdown máximo."""
+    conn = _open_db(base_dir, "paper")
+    try:
+        acc = conn.execute(
+            "SELECT id, initial_balance, virtual_deposits FROM paper_accounts LIMIT 1"
+        ).fetchone()
+        if not acc:
+            return json.dumps(
+                {
+                    "hasAccount": False,
+                    "initialBalance": 0.0,
+                    "points": [],
+                    "maxDrawdownPct": 0.0,
+                },
+                ensure_ascii=False,
+            )
+        acc_id, initial_bal, deposits = acc
+        base_capital = float(initial_bal) + float(deposits)
+        rows = conn.execute(
+            """SELECT realized_pnl FROM paper_positions
+               WHERE account_id = ? AND status = 'closed'
+               ORDER BY closed_at ASC, id ASC""",
+            (acc_id,),
+        ).fetchall()
+
+        equity = base_capital
+        peak = base_capital
+        max_dd = 0.0
+        points: list[float] = [round(equity, 2)]
+        for r in rows:
+            equity += float(r[0])
+            if equity > peak:
+                peak = equity
+            dd = ((peak - equity) / peak) * 100.0 if peak > 0 else 0.0
+            if dd > max_dd:
+                max_dd = dd
+            points.append(round(equity, 2))
+
+        return json.dumps(
+            {
+                "hasAccount": True,
+                "initialBalance": round(base_capital, 2),
+                "currentEquity": round(equity, 2),
+                "points": points,
+                "maxDrawdownPct": round(max_dd, 2),
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        conn.close()
+
+
+def execute_paper_sell_fraction(
+    base_dir: str,
+    pair: str,
+    ref_price: float,
+    fraction: float = 1.0,
+) -> str:
+    """Cierra una fracción exacta (0 < fraction <= 1.0) de la posición PAPER abierta de forma atómica."""
+    if pair not in ALLOWED_PAIRS:
+        raise ValueError("Par no permitido. Usa BTC/USDT, ETH/USDT o SOL/USDT.")
+    if ref_price <= 0:
+        raise ValueError("El precio de referencia debe ser positivo.")
+    frac = float(fraction)
+    if frac <= 0.0 or frac > 1.0 + 1e-9:
+        raise ValueError("La fracción de venta debe estar entre 0 y 1 (25%, 50% o 100%).")
+    if frac >= 0.999999:
+        return execute_paper_sell_cycle(base_dir, pair, ref_price, None)
+
+    conn = _open_db(base_dir, "paper")
+    try:
+        acc = conn.execute("SELECT id FROM paper_accounts LIMIT 1").fetchone()
+        if not acc:
+            raise ValueError("Crea primero una cartera PAPER virtual.")
+        pos = conn.execute(
+            "SELECT quantity FROM paper_positions WHERE account_id = ? AND pair = ? AND status = 'open'",
+            (acc[0], pair),
+        ).fetchone()
+        if not pos:
+            raise ValueError(f"No hay posición abierta en {pair} para cerrar.")
+        qty = float(pos[0]) * frac
+    finally:
+        conn.close()
+
+    return execute_paper_sell_cycle(base_dir, pair, ref_price, qty)
+
 

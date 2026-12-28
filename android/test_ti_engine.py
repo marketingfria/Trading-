@@ -755,6 +755,80 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertIn("costEdgeOk", by_pair["BTC/USDT"])
         self.assertTrue(by_pair["BTC/USDT"]["freshnessOk"])
 
+    def test_sell_fraction_and_equity_curve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            empty_curve = json.loads(ti_engine.get_paper_equity_curve(tmp))
+            self.assertFalse(empty_curve["hasAccount"])
+            self.assertEqual(empty_curve["points"], [])
+
+            ti_engine.create_paper_account(tmp, "CurveTest", 10000.0)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+
+            with self.assertRaises(ValueError):
+                ti_engine.execute_paper_sell_fraction(tmp, "BTC/USDT", 50000.0, 0.0)
+            with self.assertRaises(ValueError):
+                ti_engine.execute_paper_sell_fraction(tmp, "BTC/USDT", 50000.0, 1.5)
+
+            # Partial 25% sell leaves 75% open and keeps accounting balanced
+            after_25 = json.loads(ti_engine.execute_paper_sell_fraction(tmp, "BTC/USDT", 55000.0, 0.25))
+            self.assertTrue(after_25["invariant"]["balanced"])
+            self.assertEqual(len(after_25["openPositions"]), 1)
+            self.assertAlmostEqual(after_25["openPositions"][0]["quantity"], 0.015, places=6)
+
+            # Close remaining 100% cleanly at a loss to produce drawdown > 0
+            after_100 = json.loads(ti_engine.execute_paper_sell_fraction(tmp, "BTC/USDT", 45000.0, 1.0))
+            self.assertTrue(after_100["invariant"]["balanced"])
+            self.assertEqual(len(after_100["openPositions"]), 0)
+            self.assertEqual(after_100["closedPositionsCount"], 1)
+
+            # Second trade wins so equity curve records 3 points (initial, loss, recovery)
+            ti_engine.execute_paper_buy_cycle(tmp, "ETH/USDT", 500.0, 3000.0)
+            ti_engine.execute_paper_sell_fraction(tmp, "ETH/USDT", 3300.0, 1.0)
+
+            curve = json.loads(ti_engine.get_paper_equity_curve(tmp))
+            self.assertTrue(curve["hasAccount"])
+            self.assertEqual(len(curve["points"]), 3)
+            self.assertEqual(curve["points"][0], 10000.0)
+            self.assertGreater(curve["maxDrawdownPct"], 0.0)
+
+            hist = json.loads(ti_engine.get_paper_history(tmp, 10))
+            self.assertEqual(hist["equityCurve"]["points"], curve["points"])
+
+    def test_scheduled_job_pause_resume_and_pair_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+
+            # Reject invalid pair
+            with self.assertRaises(ValueError):
+                ti_engine.set_scheduled_job_pair(tmp, "job-full-analysis", "DOGE/USDT")
+
+            # Persist ETH/USDT as preferred pair for 60m job
+            auto_pair = json.loads(ti_engine.set_scheduled_job_pair(tmp, "job-full-analysis", "ETH/USDT"))
+            full_job = [j for j in auto_pair["jobs"] if j["id"] == "job-full-analysis"][0]
+            self.assertEqual(full_job["pair"], "ETH/USDT")
+            self.assertTrue(full_job["enabled"])
+
+            # Pause 60m job -> workmanager trigger MUST skip immediately with no execution row
+            auto_paused = json.loads(ti_engine.set_scheduled_job_enabled(tmp, "job-full-analysis", False))
+            full_job = [j for j in auto_paused["jobs"] if j["id"] == "job-full-analysis"][0]
+            self.assertFalse(full_job["enabled"])
+
+            skipped = json.loads(
+                ti_engine.run_scheduled_job(tmp, "job-full-analysis", "full_analysis", "BTC/USDT", "workmanager")
+            )
+            self.assertEqual(skipped["status"], "skipped")
+            self.assertEqual(skipped["pair"], "ETH/USDT")
+            self.assertIsNone(skipped["executionId"])
+
+            # Re-enable and verify audit trail recorded all changes
+            auto_resumed = json.loads(ti_engine.set_scheduled_job_enabled(tmp, "job-full-analysis", True))
+            full_job = [j for j in auto_resumed["jobs"] if j["id"] == "job-full-analysis"][0]
+            self.assertTrue(full_job["enabled"])
+
+            audit = json.loads(ti_engine.get_audit_log_summary(tmp, 10))
+            self.assertGreaterEqual(audit["totalCount"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

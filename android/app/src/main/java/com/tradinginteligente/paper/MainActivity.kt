@@ -28,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stateText: TextView
     private lateinit var detailsText: TextView
     private lateinit var candleChart: CandleChartView
+    private lateinit var equityCurveView: EquityCurveView
     private lateinit var agentsText: TextView
     private lateinit var paperText: TextView
     private lateinit var automationText: TextView
@@ -42,15 +43,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buyPaperBtn: Button
     private lateinit var sellPaperBtn: Button
     private lateinit var copyReportBtn: Button
+    private lateinit var fullToggleBtn: Button
+    private lateinit var fullPairBtn: Button
 
     private val allowedPairs = listOf("BTC/USDT", "ETH/USDT", "SOL/USDT")
     private val chartTimeframes = listOf("4h", "1h", "15m", "5m")
     private val evalTimeframes = listOf("1h", "4h")
     private val buySizes = listOf(100.0, 250.0, 500.0)
+    private val sellFractions = listOf(0.25, 0.50, 1.0)
     private val pairButtons = mutableMapOf<String, Button>()
     private val tfButtons = mutableMapOf<String, Button>()
     private val evalTfButtons = mutableMapOf<String, Button>()
     private val buySizeButtons = mutableMapOf<Double, Button>()
+    private val sellPctButtons = mutableMapOf<Double, Button>()
     private val lastLivePrices = mutableMapOf<String, Double>()
     private val lastChartByPair = mutableMapOf<String, JSONObject>()
     private val lastChartsByPairTf = mutableMapOf<String, JSONObject>()
@@ -59,6 +64,8 @@ class MainActivity : AppCompatActivity() {
     private var selectedChartTf: String = "15m"
     private var selectedEvalTf: String = "1h"
     private var selectedBuyUsdt: Double = 500.0
+    private var selectedSellFraction: Double = 1.0
+    private var fullJobEnabled: Boolean = true
     private var lastLiveAnalysisReport: String = "Sin análisis en vivo ejecutado aún."
     private var lastScannerReport: String = "Sin escaneo de 3 pares ejecutado aún."
 
@@ -253,6 +260,13 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        equityCurveView = EquityCurveView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(135f),
+            )
+        }
+
         val evalTfRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -301,6 +315,31 @@ class MainActivity : AppCompatActivity() {
             buySizeRow.addView(btn)
         }
 
+        val sellPctRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        sellFractions.forEachIndexed { idx, frac ->
+            val pctLabel = if (frac >= 0.999) "100%" else "${(frac * 100).toInt()}%"
+            val btn = Button(this).apply {
+                text = "Vender $pctLabel"
+                isAllCaps = false
+                textSize = 11.5f
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (idx < sellFractions.lastIndex) rightMargin = dp(6f)
+                }
+                setOnClickListener { selectSellFraction(frac) }
+            }
+            sellPctButtons[frac] = btn
+            sellPctRow.addView(btn)
+        }
+
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
         scanBtn = makeButton("Escanear 3 pares (BTC · ETH · SOL)", "#0369A1") { runMultiPairScan() }
@@ -309,7 +348,35 @@ class MainActivity : AppCompatActivity() {
         buyPaperBtn = makeButton("Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
         val resetPaperBtn = makeButton("Reiniciar cartera PAPER (10.000 USDT)", "#7C2D12") { confirmResetPaper() }
-        val lightJobBtn = makeButton("Ejecutar comprobación ligera (WorkManager)", "#475569") { runLightweightCheck() }
+        val lightJobBtn = makeButton("Ejecutar comprobación ligera (15m)", "#475569") { runLightweightCheck() }
+        val fullJobBtn = makeButton("Ejecutar análisis completo (60m)", "#1D4ED8") { runFullCheck() }
+        val autoCfgRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fullToggleBtn = Button(this).apply {
+            text = "Pausar 60m"
+            isAllCaps = false
+            textSize = 11.5f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#B45309"))
+                cornerRadius = 12f
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 }
+            setOnClickListener { toggleFullJob() }
+        }
+        fullPairBtn = Button(this).apply {
+            text = "Usar $selectedPair en 60m"
+            isAllCaps = false
+            textSize = 11.5f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F766E"))
+                cornerRadius = 12f
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { setFullJobPair() }
+        }
+        autoCfgRow.addView(fullToggleBtn)
+        autoCfgRow.addView(fullPairBtn)
         val backupRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val bkCreateBtn = Button(this).apply {
             text = "Respaldar"
@@ -374,12 +441,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Respaldo local SHA-256", listOf(backupText, backupRow), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
-        root.addView(makeCollapsibleSection("Automatización WorkManager", listOf(automationText, lightJobBtn), initiallyExpanded = false))
+        root.addView(makeCollapsibleSection("Automatización WorkManager", listOf(automationText, lightJobBtn, fullJobBtn, autoCfgRow), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Auditoría y eventos recientes", listOf(auditText), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         val copyCsvBtn = makeButton("Copiar historial CSV PAPER", "#0F766E") { copyPaperCsv() }
-        root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(historyText, copyCsvBtn), initiallyExpanded = false))
+        root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(equityCurveView, historyText, copyCsvBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(14f)))
         root.addView(marketBtn)
         root.addView(makeSpacer(dp(8f)))
@@ -391,6 +458,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(6f)))
         root.addView(buyPaperBtn)
         root.addView(makeSpacer(dp(8f)))
+        root.addView(sellPctRow)
+        root.addView(makeSpacer(dp(6f)))
         root.addView(sellPaperBtn)
         root.addView(makeSpacer(dp(8f)))
         root.addView(resetPaperBtn)
@@ -402,8 +471,34 @@ class MainActivity : AppCompatActivity() {
         refreshTimeframeButtons()
         refreshEvalTfButtons()
         refreshBuySizeButtons()
+        refreshSellPctButtons()
         renderActiveChart()
         runLocalEngine()
+    }
+
+    private fun sellLabelFor(frac: Double, pair: String): String {
+        return if (frac >= 0.999) {
+            "Simular venta total ($pair)"
+        } else {
+            "Simular venta ${(frac * 100).toInt()}% ($pair)"
+        }
+    }
+
+    private fun selectSellFraction(frac: Double) {
+        selectedSellFraction = frac
+        refreshSellPctButtons()
+        sellPaperBtn.text = sellLabelFor(selectedSellFraction, selectedPair)
+    }
+
+    private fun refreshSellPctButtons() {
+        sellPctButtons.forEach { (frac, btn) ->
+            val active = frac == selectedSellFraction
+            btn.setTextColor(if (active) Color.WHITE else Color.parseColor("#334155"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) "#B91C1C" else "#E2E8F0"))
+                cornerRadius = dp(8f).toFloat()
+            }
+        }
     }
 
     private fun selectPair(pair: String) {
@@ -412,7 +507,8 @@ class MainActivity : AppCompatActivity() {
         marketBtn.text = "Analizar $selectedPair (4h · 1h · 15m · 5m)"
         evalBtn.text = "Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)"
         buyPaperBtn.text = "Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)"
-        sellPaperBtn.text = "Simular venta total ($selectedPair)"
+        sellPaperBtn.text = sellLabelFor(selectedSellFraction, selectedPair)
+        fullPairBtn.text = "Usar $selectedPair en 60m"
         renderActiveChart()
     }
 
@@ -806,17 +902,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun simulatePaperSell() {
         val pair = selectedPair
+        val frac = selectedSellFraction
         val refPrice = lastLivePrices[pair] ?: 0.0
         if (refPrice <= 0.0) {
             paperText.text = "Ejecuta primero 'Analizar $pair' para usar un precio de cierre real."
             return
         }
+        if (frac >= 0.999) {
+            AlertDialog.Builder(this)
+                .setTitle("Confirmar cierre total ($pair)")
+                .setMessage("Se simulará el cierre del 100% de la posición PAPER en $pair @ $refPrice USDT (con comisión y deslizamiento). ¿Continuar?")
+                .setPositiveButton("Sí, cerrar 100%") { _, _ -> executePaperSellNow(pair, refPrice, 1.0) }
+                .setNegativeButton("Cancelar", null)
+                .show()
+            return
+        }
+        executePaperSellNow(pair, refPrice, frac)
+    }
+
+    private fun executePaperSellNow(pair: String, refPrice: Double, fraction: Double) {
         Thread {
             try {
                 val mod = ensurePython().getModule("ti_engine")
                 val dbDir = dbDirPath()
                 val res = JSONObject(
-                    mod.callAttr("execute_paper_sell_cycle", dbDir, pair, refPrice).toString()
+                    mod.callAttr("execute_paper_sell_fraction", dbDir, pair, refPrice, fraction).toString()
                 )
                 val hist = JSONObject(mod.callAttr("get_paper_history", dbDir, 10).toString())
                 runOnUiThread {
@@ -857,6 +967,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHistorySummary(hist: JSONObject) {
+        equityCurveView.setData(hist.optJSONObject("equityCurve"))
         if (!hist.optBoolean("hasAccount")) {
             historyText.text = "HISTORIAL Y MÉTRICAS (paper.db v2)\nSin cuenta virtual creada aún."
             return
@@ -896,9 +1007,75 @@ class MainActivity : AppCompatActivity() {
                 val dbDir = dbDirPath()
                 mod.callAttr("run_scheduled_job", dbDir, "job-lightweight-check", "lightweight_check", selectedPair, "manual")
                 val auto = JSONObject(mod.callAttr("get_automation_summary", dbDir).toString())
-                runOnUiThread { renderAutomationSummary(auto) }
+                val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
+                runOnUiThread {
+                    renderAutomationSummary(auto)
+                    renderAuditSummary(aud)
+                }
             } catch (err: Exception) {
                 runOnUiThread { automationText.text = "Error en tarea: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun runFullCheck() {
+        automationText.text = "Ejecutando análisis completo manual ($selectedPair)..."
+        val pair = selectedPair
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                mod.callAttr("run_scheduled_job", dbDir, "job-full-analysis", "full_analysis", pair, "manual")
+                val auto = JSONObject(mod.callAttr("get_automation_summary", dbDir).toString())
+                val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
+                runOnUiThread {
+                    renderAutomationSummary(auto)
+                    renderAuditSummary(aud)
+                }
+            } catch (err: Exception) {
+                runOnUiThread { automationText.text = "Error en análisis completo: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun toggleFullJob() {
+        val nextEnabled = !fullJobEnabled
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val auto = JSONObject(mod.callAttr("set_scheduled_job_enabled", dbDir, "job-full-analysis", nextEnabled).toString())
+                val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
+                runOnUiThread {
+                    renderAutomationSummary(auto)
+                    renderAuditSummary(aud)
+                    Toast.makeText(
+                        this,
+                        if (nextEnabled) "Análisis automático 60m reactivado." else "Análisis automático 60m pausado.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (err: Exception) {
+                runOnUiThread { automationText.text = "Error actualizando tarea: ${err.message}" }
+            }
+        }.start()
+    }
+
+    private fun setFullJobPair() {
+        val pair = selectedPair
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val auto = JSONObject(mod.callAttr("set_scheduled_job_pair", dbDir, "job-full-analysis", pair).toString())
+                val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
+                runOnUiThread {
+                    renderAutomationSummary(auto)
+                    renderAuditSummary(aud)
+                    Toast.makeText(this, "Tarea 60m fijada en $pair.", Toast.LENGTH_SHORT).show()
+                }
+            } catch (err: Exception) {
+                runOnUiThread { automationText.text = "Error cambiando par: ${err.message}" }
             }
         }.start()
     }
@@ -961,9 +1138,20 @@ class MainActivity : AppCompatActivity() {
         val lines = StringBuilder("AUTOMATIZACIÓN (WorkManager · security.db v2)\n")
         for (i in 0 until jobs.length()) {
             val j = jobs.getJSONObject(i)
+            val enabled = j.optBoolean("enabled", true)
+            val stateTag = if (enabled) "ACTIVA" else "PAUSADA"
+            val pairTag = j.optString("pair", "BTC/USDT")
+            if (j.optString("id") == "job-full-analysis") {
+                fullJobEnabled = enabled
+                fullToggleBtn.text = if (enabled) "Pausar 60m" else "Reanudar 60m"
+                fullToggleBtn.background = GradientDrawable().apply {
+                    setColor(Color.parseColor(if (enabled) "#B45309" else "#059669"))
+                    cornerRadius = 12f
+                }
+            }
             val status = if (j.isNull("lastStatus")) "pendiente" else j.optString("lastStatus", "pendiente")
             val summary = if (j.isNull("lastSummary")) "Sin ejecuciones aún" else j.optString("lastSummary", "Sin ejecuciones aún")
-            lines.append("• ${j.optString("label")} (${j.optInt("intervalMinutes")}m): $status\n")
+            lines.append("• ${j.optString("label")} (${j.optInt("intervalMinutes")}m · $pairTag · $stateTag): $status\n")
             lines.append("  $summary\n")
         }
         automationText.text = lines.toString().trim()
