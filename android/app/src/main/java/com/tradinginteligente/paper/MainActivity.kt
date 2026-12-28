@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var copyReportBtn: Button
     private lateinit var fullToggleBtn: Button
     private lateinit var fullPairBtn: Button
+    private lateinit var riskLevelsBtn: Button
 
     private val allowedPairs = listOf("BTC/USDT", "ETH/USDT", "SOL/USDT")
     private val chartTimeframes = listOf("4h", "1h", "15m", "5m")
@@ -66,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedBuyUsdt: Double = 500.0
     private var selectedSellFraction: Double = 1.0
     private var fullJobEnabled: Boolean = true
+    private var showRiskLevelsOnChart: Boolean = true
     private var lastLiveAnalysisReport: String = "Sin análisis en vivo ejecutado aún."
     private var lastScannerReport: String = "Sin escaneo de 3 pares ejecutado aún."
 
@@ -74,6 +76,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        loadPrefs()
         TradingWorkScheduler.scheduleDefaults(this)
 
         val root = LinearLayout(this).apply {
@@ -245,13 +248,28 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     1f,
                 ).apply {
-                    if (idx < chartTimeframes.lastIndex) rightMargin = dp(6f)
+                    rightMargin = dp(6f)
                 }
                 setOnClickListener { selectChartTimeframe(tf) }
             }
             tfButtons[tf] = btn
             tfRow.addView(btn)
         }
+        riskLevelsBtn = Button(this).apply {
+            text = "SL/TP"
+            isAllCaps = false
+            textSize = 11f
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1.2f,
+            )
+            setOnClickListener { toggleRiskLevels() }
+        }
+        tfRow.addView(riskLevelsBtn)
 
         candleChart = CandleChartView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -437,7 +455,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(12f)))
         root.addView(makeCollapsibleSection("Escáner rápido (BTC · ETH · SOL)", listOf(scannerText, scanBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
-        root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, evalTfRow, evalBtn), initiallyExpanded = false))
+        val copyEvCsvBtn = makeButton("Copiar evidencias CSV", "#5B21B6") { copyEvidenceCsv() }
+        root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, evalTfRow, evalBtn, copyEvCsvBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Respaldo local SHA-256", listOf(backupText, backupRow), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
@@ -484,8 +503,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun loadPrefs() {
+        val prefs = getSharedPreferences("ti_prefs", Context.MODE_PRIVATE)
+        val p = prefs.getString("pair", selectedPair)
+        if (p != null && p in allowedPairs) selectedPair = p
+        val tf = prefs.getString("chartTf", selectedChartTf)
+        if (tf != null && tf in chartTimeframes) selectedChartTf = tf
+        val etf = prefs.getString("evalTf", selectedEvalTf)
+        if (etf != null && etf in evalTimeframes) selectedEvalTf = etf
+        val buy = prefs.getFloat("buyUsdt", selectedBuyUsdt.toFloat()).toDouble()
+        if (buy in buySizes) selectedBuyUsdt = buy
+        val sell = prefs.getFloat("sellFrac", selectedSellFraction.toFloat()).toDouble()
+        if (sellFractions.any { kotlin.math.abs(it - sell) < 0.001 }) {
+            selectedSellFraction = sellFractions.first { kotlin.math.abs(it - sell) < 0.001 }
+        }
+        showRiskLevelsOnChart = prefs.getBoolean("showRiskLevels", true)
+    }
+
+    private fun savePrefs() {
+        getSharedPreferences("ti_prefs", Context.MODE_PRIVATE).edit()
+            .putString("pair", selectedPair)
+            .putString("chartTf", selectedChartTf)
+            .putString("evalTf", selectedEvalTf)
+            .putFloat("buyUsdt", selectedBuyUsdt.toFloat())
+            .putFloat("sellFrac", selectedSellFraction.toFloat())
+            .putBoolean("showRiskLevels", showRiskLevelsOnChart)
+            .apply()
+    }
+
     private fun selectSellFraction(frac: Double) {
         selectedSellFraction = frac
+        savePrefs()
         refreshSellPctButtons()
         sellPaperBtn.text = sellLabelFor(selectedSellFraction, selectedPair)
     }
@@ -503,6 +551,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectPair(pair: String) {
         selectedPair = pair
+        savePrefs()
         refreshPairButtons()
         marketBtn.text = "Analizar $selectedPair (4h · 1h · 15m · 5m)"
         evalBtn.text = "Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)"
@@ -514,6 +563,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectBuySize(amt: Double) {
         selectedBuyUsdt = amt
+        savePrefs()
         refreshBuySizeButtons()
         buyPaperBtn.text = "Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)"
     }
@@ -531,6 +581,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectEvalTimeframe(tf: String) {
         selectedEvalTf = tf
+        savePrefs()
         refreshEvalTfButtons()
         evalBtn.text = "Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)"
     }
@@ -548,8 +599,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectChartTimeframe(tf: String) {
         selectedChartTf = tf
+        savePrefs()
         refreshTimeframeButtons()
         renderActiveChart()
+    }
+
+    private fun toggleRiskLevels() {
+        showRiskLevelsOnChart = !showRiskLevelsOnChart
+        savePrefs()
+        candleChart.setShowRiskLevels(showRiskLevelsOnChart)
+        refreshRiskLevelsButton()
+    }
+
+    private fun refreshRiskLevelsButton() {
+        riskLevelsBtn.text = if (showRiskLevelsOnChart) "SL/TP ✓" else "SL/TP"
+        riskLevelsBtn.setTextColor(if (showRiskLevelsOnChart) Color.WHITE else Color.parseColor("#334155"))
+        riskLevelsBtn.background = GradientDrawable().apply {
+            setColor(Color.parseColor(if (showRiskLevelsOnChart) "#0D9488" else "#E2E8F0"))
+            cornerRadius = dp(8f).toFloat()
+        }
     }
 
     private fun renderActiveChart() {
@@ -559,7 +627,9 @@ class MainActivity : AppCompatActivity() {
             selectedChartTf == "15m" -> lastChartByPair[selectedPair]
             else -> null
         }
+        candleChart.setShowRiskLevels(showRiskLevelsOnChart)
         candleChart.setData(selectedPair, chartObj, selectedChartTf)
+        refreshRiskLevelsButton()
     }
 
     private fun refreshTimeframeButtons() {
@@ -692,6 +762,7 @@ class MainActivity : AppCompatActivity() {
                 val bk = JSONObject(mod.callAttr("get_backup_summary_json", backupDirPath()).toString())
                 val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
                 val hist = JSONObject(mod.callAttr("get_paper_history", dbDir, 10).toString())
+                val health = JSONObject(mod.callAttr("get_app_health_checklist", dbDir, backupDirPath()).toString())
 
                 runOnUiThread {
                     val state = report.optString("state", "UNKNOWN")
@@ -716,8 +787,16 @@ class MainActivity : AppCompatActivity() {
                         val okLabel = if (db.optBoolean("integrityOk") && db.optBoolean("foreignKeysOk")) "OK" else "ERROR"
                         dbLines.append("${db.optString("fileName")} · v${db.optInt("schemaVersion")} · $okLabel\n")
                     }
-                    dbLines.append("Tareas interrumpidas recuperadas: $recovered\n")
-                    dbLines.append("WorkManager: 15 min (ligera) · 60 min (completa)")
+                    val eqTag = if (health.optBoolean("paperBalanced")) "OK" else "ERR"
+                    val hoTag = if (health.optBoolean("holdoutLocked")) "BLQ" else "ERR"
+                    val realTag = if (health.optBoolean("realOrdersBlocked")) "NO" else "ERR"
+                    val bkTag = when {
+                        health.optBoolean("backupHasError") -> "ERR"
+                        health.optBoolean("backupPresent") -> "OK"
+                        else -> "SIN"
+                    }
+                    dbLines.append("Autochequeo: Contable $eqTag · Holdout $hoTag · Real $realTag · Respaldo $bkTag\n")
+                    dbLines.append("Tareas: ${health.optInt("activeJobs")} activas / ${health.optInt("pausedJobs")} pausadas · Recuperadas: $recovered")
                     detailsText.text = dbLines.toString().trim()
 
                     val sup = report.getJSONObject("supervisor")
@@ -1487,6 +1566,33 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(
                         this,
                         "Error exportando CSV: ${err.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun copyEvidenceCsv() {
+        Thread {
+            try {
+                val csv = ensurePython().getModule("ti_engine")
+                    .callAttr("build_evidence_csv_export", dbDirPath())
+                    .toString()
+                runOnUiThread {
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("TradingInteligenteEvidenciasCSV", csv))
+                    Toast.makeText(
+                        this,
+                        "Evidencias Walk-Forward CSV copiadas al portapapeles.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Error exportando evidencias CSV: ${err.message}",
                         Toast.LENGTH_LONG,
                     ).show()
                 }

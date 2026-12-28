@@ -32,6 +32,10 @@ class CandleChartView(context: Context) : View(context) {
     private var timeframeLabel: String = "15m"
     private var qualityLabel: String = ""
     private var qualityColor: Int = Color.parseColor("#059669")
+    private var showRiskLevels: Boolean = true
+    private var slPrice: Double? = null
+    private var tp1Price: Double? = null
+    private var tp2Price: Double? = null
     private var candles: List<Candle> = emptyList()
     private var ema20: List<Double?> = emptyList()
     private var ema50: List<Double?> = emptyList()
@@ -114,6 +118,23 @@ class CandleChartView(context: Context) : View(context) {
     private val ema50Path = Path()
     private val badgeRect = RectF()
 
+    private val riskLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
+    }
+    private val riskTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(8.5f)
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
+    fun setShowRiskLevels(show: Boolean) {
+        if (showRiskLevels != show) {
+            showRiskLevels = show
+            invalidate()
+        }
+    }
+
     fun setData(pair: String, chartJson: JSONObject?, timeframe: String = "15m") {
         pairLabel = pair
         timeframeLabel = timeframe
@@ -122,6 +143,9 @@ class CandleChartView(context: Context) : View(context) {
             ema20 = emptyList()
             ema50 = emptyList()
             qualityLabel = ""
+            slPrice = null
+            tp1Price = null
+            tp2Price = null
             invalidate()
             return
         }
@@ -146,6 +170,19 @@ class CandleChartView(context: Context) : View(context) {
             }
         } else {
             qualityLabel = ""
+        }
+        val rp = chartJson.optJSONObject("riskPlan")
+        if (rp != null && rp.optBoolean("available")) {
+            val sl = rp.optDouble("stopPrice", Double.NaN)
+            val t1 = rp.optDouble("tp1Price", Double.NaN)
+            val t2 = rp.optDouble("tp2Price", Double.NaN)
+            slPrice = if (sl.isFinite() && sl > 0.0) sl else null
+            tp1Price = if (t1.isFinite() && t1 > 0.0) t1 else null
+            tp2Price = if (t2.isFinite() && t2 > 0.0) t2 else null
+        } else {
+            slPrice = null
+            tp1Price = null
+            tp2Price = null
         }
         val cArr = chartJson.optJSONArray("candles")
         val e20Arr = chartJson.optJSONArray("ema20")
@@ -256,6 +293,14 @@ class CandleChartView(context: Context) : View(context) {
                 if (v > maxPrice) maxPrice = v
             }
         }
+        if (showRiskLevels) {
+            listOf(slPrice, tp1Price, tp2Price).forEach { lvl ->
+                if (lvl != null) {
+                    if (lvl < minPrice) minPrice = lvl
+                    if (lvl > maxPrice) maxPrice = lvl
+                }
+            }
+        }
         if (!minPrice.isFinite() || !maxPrice.isFinite()) return
 
         var span = maxPrice - minPrice
@@ -341,6 +386,25 @@ class CandleChartView(context: Context) : View(context) {
 
         drawEma(ema50, ema50Path, ema50Paint)
         drawEma(ema20, ema20Path, ema20Paint)
+
+        // Optional educational ATR14 SL / TP1 / TP2 reference lines
+        if (showRiskLevels) {
+            listOf(
+                Triple("SL", slPrice, "#DC2626"),
+                Triple("TP1", tp1Price, "#0D9488"),
+                Triple("TP2", tp2Price, "#059669"),
+            ).forEach { (tag, lvl, hex) ->
+                if (lvl != null) {
+                    val ly = yFor(lvl)
+                    val col = Color.parseColor(hex)
+                    riskLinePaint.color = col
+                    riskTextPaint.color = col
+                    canvas.drawLine(plotLeft, ly, plotRight, ly, riskLinePaint)
+                    val lblY = (ly - dp(2.5f)).coerceIn(plotTop + dp(8f), plotBottom - dp(2f))
+                    canvas.drawText("$tag ${formatPrice(lvl)}", plotLeft + dp(2f), lblY, riskTextPaint)
+                }
+            }
+        }
 
         // Last close dashed line + badge
         val lastClose = candles.last().c

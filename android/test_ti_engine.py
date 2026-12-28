@@ -911,6 +911,116 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertEqual(rep["execution"], "NOT_AUTHORIZED")
         self.assertIsNotNone(rep["riskPlan"])
 
+    def test_multitimeframe_attaches_risk_plan_to_charts(self):
+        import io
+        import time
+        from unittest.mock import patch
+
+        now_ms = int(time.time() * 1000)
+
+        def fake_urlopen(req, timeout=6):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "interval=4h" in url:
+                interval_ms = 14_400_000
+            elif "interval=1h" in url:
+                interval_ms = 3_600_000
+            elif "interval=5m" in url:
+                interval_ms = 300_000
+            else:
+                interval_ms = 900_000
+            start = ((now_ms // interval_ms) - 61) * interval_ms
+            rows = []
+            for i in range(60):
+                op = start + i * interval_ms
+                cl = op + interval_ms - 1
+                px = 50000.0 + i * 25.0
+                rows.append([op, str(px - 10), str(px + 30), str(px - 20), str(px), "10.0", cl])
+            payload = json.dumps(rows).encode("utf-8")
+
+            class _Resp(io.BytesIO):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    self.close()
+
+            return _Resp(payload)
+
+        with patch("ti_engine.urllib.request.urlopen", side_effect=fake_urlopen):
+            res = json.loads(ti_engine.run_multitimeframe_analysis("BTC/USDT"))
+
+        self.assertTrue(res["available"])
+        self.assertEqual(res["decision"], "WAIT")
+        for tf in ("4h", "1h", "15m", "5m"):
+            chart = res["chartByTimeframe"][tf]
+            self.assertIn("meta", chart)
+            self.assertIn("riskPlan", chart)
+            rp = chart["riskPlan"]
+            self.assertTrue(rp["available"])
+            self.assertLess(rp["stopPrice"], rp["entryPrice"])
+            self.assertGreater(rp["tp2Price"], rp["tp1Price"])
+
+    def test_evidence_csv_export_header_and_rows(self):
+        import ti_evaluation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            empty_csv = ti_engine.build_evidence_csv_export(tmp)
+            self.assertEqual(
+                empty_csv,
+                "fecha_utc,estrategia_id,version,par,temporalidad,bloque,operaciones,neto_pct,buy_hold_pct,alfa_pct,profit_factor,drawdown_pct,esperanza_pct,racha_neg,sharpe_like,veredicto,holdout_bloqueado",
+            )
+
+            interval_ms = 3_600_000
+            start = 1_700_000_000_000
+            candles = [
+                {
+                    "openTime": start + i * interval_ms,
+                    "closeTime": start + (i + 1) * interval_ms - 1,
+                    "open": 10000.0 + i * 50.0,
+                    "high": 10040.0 + i * 50.0,
+                    "low": 9990.0 + i * 50.0,
+                    "close": 10020.0 + i * 50.0,
+                    "volume": 20.0,
+                }
+                for i in range(90)
+            ]
+            ev = ti_evaluation.evaluate_walk_forward(candles, fast=9, slow=21)
+            ti_engine.persist_walk_forward_evidence(tmp, "BTC/USDT", "1h", ev)
+
+            csv_text = ti_engine.build_evidence_csv_export(tmp)
+            rows = csv_text.splitlines()
+            # 1 header + 3 splits (holdout, in_sample, out_of_sample)
+            self.assertEqual(len(rows), 4)
+            self.assertIn("ema-cross-9-21", rows[1])
+            self.assertTrue(any(",holdout," in r and r.endswith(",SI") for r in rows[1:]))
+
+    def test_app_health_checklist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_dir = os.path.join(tmp, "sqlite")
+            bk_dir = os.path.join(tmp, "backups")
+            ti_engine.initialize_and_diagnose(db_dir)
+
+            initial = json.loads(ti_engine.get_app_health_checklist(db_dir, bk_dir))
+            self.assertTrue(initial["ok"])
+            self.assertTrue(initial["sqliteOk"])
+            self.assertTrue(initial["paperBalanced"])
+            self.assertTrue(initial["holdoutLocked"])
+            self.assertTrue(initial["realOrdersBlocked"])
+            self.assertFalse(initial["backupPresent"])
+            self.assertEqual(initial["activeJobs"], 2)
+            self.assertEqual(initial["pausedJobs"], 0)
+
+            ti_engine.create_backup_json(db_dir, bk_dir)
+            ti_engine.set_scheduled_job_enabled(db_dir, "job-full-analysis", False)
+
+            after = json.loads(ti_engine.get_app_health_checklist(db_dir, bk_dir))
+            self.assertTrue(after["ok"])
+            self.assertTrue(after["backupPresent"])
+            self.assertFalse(after["backupHasError"])
+            self.assertEqual(after["activeJobs"], 1)
+            self.assertEqual(after["pausedJobs"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

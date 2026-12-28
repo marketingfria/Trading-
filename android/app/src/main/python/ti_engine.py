@@ -1743,6 +1743,12 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
                 "gaps": int(filtered["gaps"]),
                 "bias": tech["bias"],
             }
+            tf_risk = compute_paper_risk_plan(
+                tech["lastClose"],
+                (tech.get("indicators") or {}).get("atr14"),
+            )
+            if tf_risk is not None:
+                tf_chart["riskPlan"] = tf_risk
             chart_by_tf[interval] = tf_chart
             if interval == "15m":
                 chart_payload = tf_chart
@@ -2477,5 +2483,114 @@ def execute_paper_sell_fraction(
         conn.close()
 
     return execute_paper_sell_cycle(base_dir, pair, ref_price, qty)
+
+
+def build_evidence_csv_export(base_dir: str) -> str:
+    """Exporta todas las evaluaciones Walk-Forward (IS/OOS/Holdout) en CSV RFC-4180 (solo lectura)."""
+    import csv
+    import io
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "fecha_utc",
+            "estrategia_id",
+            "version",
+            "par",
+            "temporalidad",
+            "bloque",
+            "operaciones",
+            "neto_pct",
+            "buy_hold_pct",
+            "alfa_pct",
+            "profit_factor",
+            "drawdown_pct",
+            "esperanza_pct",
+            "racha_neg",
+            "sharpe_like",
+            "veredicto",
+            "holdout_bloqueado",
+        ]
+    )
+
+    ev_conn = _open_db(base_dir, "evidence")
+    try:
+        rows = ev_conn.execute(
+            """SELECT e.recorded_at, e.strategy_id, e.strategy_version, e.split, e.metrics_json,
+                      COALESCE(s.holdout_locked, 1)
+               FROM evaluation_evidence e
+               LEFT JOIN strategies s
+                 ON s.id = e.strategy_id AND s.version = e.strategy_version
+               ORDER BY e.recorded_at ASC, e.strategy_id ASC, e.split ASC"""
+        ).fetchall()
+        for recorded_at, sid, ver, split, metrics_json, locked in rows:
+            m = json.loads(metrics_json) if metrics_json else {}
+            writer.writerow(
+                [
+                    recorded_at,
+                    sid,
+                    ver,
+                    m.get("pair", ""),
+                    m.get("interval", ""),
+                    split,
+                    int(m.get("trades", 0)),
+                    m.get("netReturnPct", 0.0),
+                    m.get("buyHoldReturnPct", 0.0),
+                    m.get("alphaVsHoldPct", 0.0),
+                    m.get("profitFactor", 0.0),
+                    m.get("maxDrawdownPct", 0.0),
+                    m.get("expectancyPct", 0.0),
+                    int(m.get("maxConsecutiveLosses", 0)),
+                    m.get("sharpeLike", 0.0),
+                    m.get("verdict", ""),
+                    "SI" if bool(locked) else "NO",
+                ]
+            )
+        return buf.getvalue().strip()
+    finally:
+        ev_conn.close()
+
+
+def get_app_health_checklist(base_dir: str, backup_dir: str) -> str:
+    """Ejecuta un autochequeo rápido de 6 puntos (solo lectura) para la pantalla principal Android."""
+    diag = json.loads(initialize_and_diagnose(base_dir, recover_running=False))
+    paper = json.loads(get_paper_summary(base_dir))
+    auto = json.loads(get_automation_summary(base_dir))
+    holdout_check = evaluate_holdout_mutation(True, "holdout")
+    bk = ti_backup.get_backup_summary(backup_dir)
+
+    sqlite_ok = all(
+        db.get("integrityOk") and db.get("foreignKeysOk")
+        for db in (diag.get("databases") or [])
+    )
+    paper_ok = (not paper.get("hasAccount")) or bool(
+        (paper.get("invariant") or {}).get("balanced")
+    )
+    holdout_locked = not bool(holdout_check.get("allowed", True))
+    real_blocked = not bool(diag.get("allowsRealOrders", True))
+    backup_present = bool(bk.get("hasBackup"))
+    backup_error = bool(bk.get("error"))
+    jobs = auto.get("jobs") or []
+    active_jobs = sum(1 for j in jobs if j.get("enabled", True))
+    paused_jobs = len(jobs) - active_jobs
+
+    all_critical_ok = sqlite_ok and paper_ok and holdout_locked and real_blocked and (not backup_error)
+    return json.dumps(
+        {
+            "ok": all_critical_ok,
+            "sqliteOk": sqlite_ok,
+            "paperBalanced": paper_ok,
+            "holdoutLocked": holdout_locked,
+            "realOrdersBlocked": real_blocked,
+            "backupPresent": backup_present,
+            "backupHasError": backup_error,
+            "activeJobs": active_jobs,
+            "pausedJobs": paused_jobs,
+        },
+        ensure_ascii=False,
+    )
+
+
 
 
