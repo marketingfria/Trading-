@@ -702,6 +702,59 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertTrue(rows[3].startswith("cierre,"))
             self.assertIn("BTC/USDT", rows[3])
 
+    def test_scan_all_pairs_and_partial_failure(self):
+        import io
+        import time
+        from unittest.mock import patch
+
+        now_ms = int(time.time() * 1000)
+
+        def make_rows(interval_ms: int, base_price: float, step: float):
+            rows = []
+            # 60 closed candles ending just before now_ms so freshnessOk=True
+            start = ((now_ms // interval_ms) - 61) * interval_ms
+            for i in range(60):
+                op = start + i * interval_ms
+                cl = op + interval_ms - 1
+                px = base_price + i * step
+                rows.append([op, str(px - 10), str(px + 30), str(px - 20), str(px), "12.5", cl])
+            return rows
+
+        def fake_urlopen(req, timeout=6):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "SOLUSDT" in url:
+                raise OSError("timeout simulado")
+            interval_ms = 3_600_000 if "interval=1h" in url else 900_000
+            base = 50000.0 if "BTCUSDT" in url else 3000.0
+            step = 100.0 if "BTCUSDT" in url else 10.0
+            payload = json.dumps(make_rows(interval_ms, base, step)).encode("utf-8")
+
+            class _Resp(io.BytesIO):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    self.close()
+
+            return _Resp(payload)
+
+        with patch("ti_engine.urllib.request.urlopen", side_effect=fake_urlopen):
+            res = json.loads(ti_engine.scan_all_pairs())
+
+        self.assertEqual(res["totalPairs"], 3)
+        self.assertEqual(res["availableCount"], 2)
+        self.assertEqual(res["decision"], "WAIT")
+        self.assertEqual(res["execution"], "NOT_AUTHORIZED")
+        by_pair = {p["pair"]: p for p in res["pairs"]}
+        self.assertTrue(by_pair["BTC/USDT"]["available"])
+        self.assertTrue(by_pair["ETH/USDT"]["available"])
+        self.assertFalse(by_pair["SOL/USDT"]["available"])
+        self.assertEqual(by_pair["SOL/USDT"]["decision"], "WAIT")
+        self.assertEqual(by_pair["BTC/USDT"]["bias15m"], "BULLISH")
+        self.assertEqual(by_pair["BTC/USDT"]["alignment"], "ALIGNED_BULLISH")
+        self.assertIn("costEdgeOk", by_pair["BTC/USDT"])
+        self.assertTrue(by_pair["BTC/USDT"]["freshnessOk"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2139,3 +2139,107 @@ def build_paper_csv_export(base_dir: str) -> str:
         return buf.getvalue().strip()
     finally:
         conn.close()
+
+
+def scan_all_pairs() -> str:
+    """Escáner rápido de solo lectura para BTC/USDT, ETH/USDT y SOL/USDT (1h + 15m).
+    Aísla errores por par para nunca bloquear la respuesta ni reutilizar precios antiguos."""
+    now_ms = int(time.time() * 1000)
+    round_trip_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2 * 100.0, 3)  # 0.300%
+    items: list[dict[str, Any]] = []
+    available_count = 0
+
+    for pair in ("BTC/USDT", "ETH/USDT", "SOL/USDT"):
+        symbol = ALLOWED_PAIRS[pair]
+        try:
+            tf_data: dict[str, dict[str, Any]] = {}
+            for interval, interval_ms in (("1h", 3_600_000), ("15m", 900_000)):
+                url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit=100"
+                req = urllib.request.Request(url, headers={"User-Agent": "TradingInteligente/1.0"})
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    raw_rows = json.loads(resp.read().decode("utf-8"))
+                candles = [
+                    {
+                        "openTime": r[0],
+                        "open": float(r[1]),
+                        "high": float(r[2]),
+                        "low": float(r[3]),
+                        "close": float(r[4]),
+                        "volume": float(r[5]),
+                        "closeTime": r[6],
+                    }
+                    for r in raw_rows
+                ]
+                filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms)
+                tech = ti_indicators.analyze_technicals(filtered["candles"])
+                tf_data[interval] = {
+                    "freshnessOk": bool(filtered["freshnessOk"]),
+                    "integrityOk": bool(filtered["integrityOk"]),
+                    "gaps": int(filtered["gaps"]),
+                    "lastClose": tech["lastClose"],
+                    "bias": tech["bias"],
+                    "indicators": tech["indicators"],
+                }
+
+            ref_15m = tf_data["15m"]
+            ref_1h = tf_data["1h"]
+            last_close = ref_15m["lastClose"] or ref_1h["lastClose"]
+            atr14 = (ref_15m.get("indicators") or {}).get("atr14")
+            atr_pct = round((atr14 / last_close) * 100.0, 3) if (atr14 and last_close and last_close > 0) else None
+            cost_edge_ok = (atr_pct is not None) and (atr_pct >= round_trip_cost_pct * 1.5)
+            fresh_ok = bool(ref_15m["freshnessOk"] and ref_1h["freshnessOk"])
+            integrity_ok = bool(ref_15m["integrityOk"] and ref_1h["integrityOk"])
+            gaps_total = int(ref_15m["gaps"] + ref_1h["gaps"])
+            b1h = ref_1h["bias"]
+            b15m = ref_15m["bias"]
+            if b1h in ("BULLISH", "BEARISH") and b1h == b15m:
+                alignment = f"ALIGNED_{b1h}"
+            elif "UNKNOWN" in (b1h, b15m):
+                alignment = "UNKNOWN"
+            else:
+                alignment = "MIXED"
+
+            available_count += 1
+            items.append(
+                {
+                    "pair": pair,
+                    "available": True,
+                    "lastClose": last_close,
+                    "bias1h": b1h,
+                    "bias15m": b15m,
+                    "alignment": alignment,
+                    "rsi14": (ref_15m.get("indicators") or {}).get("rsi14"),
+                    "atrPct": atr_pct,
+                    "costEdgeOk": cost_edge_ok,
+                    "freshnessOk": fresh_ok,
+                    "integrityOk": integrity_ok,
+                    "gaps": gaps_total,
+                    "decision": "WAIT",
+                    "execution": "NOT_AUTHORIZED",
+                }
+            )
+        except Exception as exc:
+            items.append(
+                {
+                    "pair": pair,
+                    "available": False,
+                    "lastClose": None,
+                    "error": f"Sin red ({type(exc).__name__})",
+                    "decision": "WAIT",
+                    "execution": "NOT_AUTHORIZED",
+                }
+            )
+
+    return json.dumps(
+        {
+            "checkedAt": _now_iso(),
+            "availableCount": available_count,
+            "totalPairs": 3,
+            "roundTripCostPct": round_trip_cost_pct,
+            "decision": "WAIT",
+            "execution": "NOT_AUTHORIZED",
+            "pairs": items,
+        },
+        ensure_ascii=False,
+    )
+

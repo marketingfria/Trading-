@@ -35,7 +35,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var backupText: TextView
     private lateinit var auditText: TextView
     private lateinit var historyText: TextView
+    private lateinit var scannerText: TextView
     private lateinit var marketBtn: Button
+    private lateinit var scanBtn: Button
     private lateinit var evalBtn: Button
     private lateinit var buyPaperBtn: Button
     private lateinit var sellPaperBtn: Button
@@ -58,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedEvalTf: String = "1h"
     private var selectedBuyUsdt: Double = 500.0
     private var lastLiveAnalysisReport: String = "Sin análisis en vivo ejecutado aún."
+    private var lastScannerReport: String = "Sin escaneo de 3 pares ejecutado aún."
 
     private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
 
@@ -189,6 +192,15 @@ class MainActivity : AppCompatActivity() {
             setTextIsSelectable(true)
         }
 
+        scannerText = TextView(this).apply {
+            text = "ESCÁNER 3 PARES (1h · 15m) · Pulsa 'Escanear 3 pares' para actualizar precios y sesgos."
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+            setLineSpacing(5f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
         val pairRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -291,6 +303,7 @@ class MainActivity : AppCompatActivity() {
 
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
+        scanBtn = makeButton("Escanear 3 pares (BTC · ETH · SOL)", "#0369A1") { runMultiPairScan() }
         evalBtn = makeButton("Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)", "#6D28D9") { runWalkForwardEval() }
         val createPaperBtn = makeButton("Crear cartera PAPER (10.000 USDT)", "#059669") { createVirtualAccount() }
         buyPaperBtn = makeButton("Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
@@ -355,6 +368,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(12f)))
         root.addView(makeCard(listOf(paperText)))
         root.addView(makeSpacer(dp(12f)))
+        root.addView(makeCollapsibleSection("Escáner rápido (BTC · ETH · SOL)", listOf(scannerText, scanBtn), initiallyExpanded = false))
+        root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, evalTfRow, evalBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Respaldo local SHA-256", listOf(backupText, backupRow), initiallyExpanded = false))
@@ -1143,6 +1158,7 @@ class MainActivity : AppCompatActivity() {
         copyReportBtn.text = "Generando reporte..."
         val pair = selectedPair
         val liveSnapshot = lastLiveAnalysisReport
+        val scannerSnapshot = lastScannerReport
         Thread {
             try {
                 val pyReport = ensurePython().getModule("ti_engine")
@@ -1155,6 +1171,9 @@ class MainActivity : AppCompatActivity() {
                     append("- ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}\n\n")
                     append("[ÚLTIMO ANÁLISIS EN VIVO]\n")
                     append(liveSnapshot)
+                    append("\n\n")
+                    append("[ESCÁNER 3 PARES]\n")
+                    append(scannerSnapshot)
                     append("\n\n")
                 }
                 val fullText = deviceInfo + pyReport
@@ -1181,6 +1200,71 @@ class MainActivity : AppCompatActivity() {
                         "No se pudo copiar el reporte: ${err.message}",
                         Toast.LENGTH_LONG,
                     ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun runMultiPairScan() {
+        scanBtn.isEnabled = false
+        scanBtn.text = "Escaneando BTC · ETH · SOL..."
+        scannerText.text = "Consultando velas cerradas 1h y 15m para BTC/USDT, ETH/USDT y SOL/USDT..."
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("scan_all_pairs")
+                        .toString()
+                )
+                runOnUiThread {
+                    val items = res.optJSONArray("pairs")
+                    val lines = StringBuilder()
+                    val avail = res.optInt("availableCount", 0)
+                    val total = res.optInt("totalPairs", 3)
+                    lines.append("ESCÁNER ($avail/$total disponibles · 1h + 15m)\n")
+                    var updatedPrices = 0
+                    if (items != null) {
+                        for (i in 0 until items.length()) {
+                            val it = items.getJSONObject(i)
+                            val pair = it.optString("pair")
+                            if (!it.optBoolean("available")) {
+                                lines.append("• $pair: NO DISPONIBLE (${it.optString("error")}) · WAIT\n")
+                                continue
+                            }
+                            val price = it.optDouble("lastClose", 0.0)
+                            if (price > 0.0) {
+                                lastLivePrices[pair] = price
+                                updatedPrices++
+                            }
+                            val qTag = when {
+                                !it.optBoolean("freshnessOk", false) || !it.optBoolean("integrityOk", false) -> "[ATRASO]"
+                                it.optInt("gaps", 0) > 0 -> "[HUECOS:${it.optInt("gaps")}]"
+                                else -> "[OK]"
+                            }
+                            val edge = if (it.optBoolean("costEdgeOk", false)) "OK" else "ESTRECHO"
+                            val atrStr = if (it.isNull("atrPct")) "N/D" else "${it.optDouble("atrPct")}%"
+                            val rsiStr = if (it.isNull("rsi14")) "N/D" else "${it.opt("rsi14")}"
+                            lines.append("• $pair $qTag: $price USDT\n")
+                            lines.append("  1h=${it.optString("bias1h")} · 15m=${it.optString("bias15m")} (${it.optString("alignment")})\n")
+                            lines.append("  RSI14 $rsiStr · ATR14 $atrStr ($edge) · WAIT\n")
+                        }
+                    }
+                    val textOut = lines.toString().trim()
+                    lastScannerReport = textOut
+                    scannerText.text = textOut
+                    if (updatedPrices > 0) {
+                        lastPaperSummary?.let { renderPaperSummary(it) }
+                    }
+                    scanBtn.isEnabled = true
+                    scanBtn.text = "Escanear 3 pares (BTC · ETH · SOL)"
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    val msg = "Error en escáner: ${err.message}"
+                    lastScannerReport = msg
+                    scannerText.text = msg
+                    scanBtn.isEnabled = true
+                    scanBtn.text = "Escanear 3 pares (BTC · ETH · SOL)"
                 }
             }
         }.start()
