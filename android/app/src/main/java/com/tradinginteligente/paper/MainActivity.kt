@@ -363,7 +363,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Auditoría y eventos recientes", listOf(auditText), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
-        root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(historyText), initiallyExpanded = false))
+        val copyCsvBtn = makeButton("Copiar historial CSV PAPER", "#0F766E") { copyPaperCsv() }
+        root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(historyText, copyCsvBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(14f)))
         root.addView(marketBtn)
         root.addView(makeSpacer(dp(8f)))
@@ -1178,6 +1179,33 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(
                         this,
                         "No se pudo copiar el reporte: ${err.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun copyPaperCsv() {
+        Thread {
+            try {
+                val csv = ensurePython().getModule("ti_engine")
+                    .callAttr("build_paper_csv_export", dbDirPath())
+                    .toString()
+                runOnUiThread {
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("TradingInteligenteCSV", csv))
+                    Toast.makeText(
+                        this,
+                        "Historial CSV PAPER copiado al portapapeles.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Error exportando CSV: ${err.message}",
                         Toast.LENGTH_LONG,
                     ).show()
                 }

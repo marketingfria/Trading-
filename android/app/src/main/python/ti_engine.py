@@ -1590,6 +1590,12 @@ def run_multitimeframe_analysis(pair: str = "BTC/USDT") -> str:
             filtered = ti_indicators.filter_closed_candles(candles, now_ms, interval_ms)
             tech = ti_indicators.analyze_technicals(filtered["candles"])
             tf_chart = build_chart_series(filtered["candles"], max_bars=48)
+            tf_chart["meta"] = {
+                "freshnessOk": bool(filtered["freshnessOk"]),
+                "integrityOk": bool(filtered["integrityOk"]),
+                "gaps": int(filtered["gaps"]),
+                "bias": tech["bias"],
+            }
             chart_by_tf[interval] = tf_chart
             if interval == "15m":
                 chart_payload = tf_chart
@@ -2056,3 +2062,80 @@ def get_audit_log_summary(base_dir: str, limit: int = 12) -> str:
         )
     finally:
         sec_conn.close()
+
+
+def build_paper_csv_export(base_dir: str) -> str:
+    """Exporta fills y posiciones cerradas PAPER en CSV RFC-4180 (solo lectura, sin secretos)."""
+    import csv
+    import io
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "tipo",
+            "fecha_utc",
+            "par",
+            "lado",
+            "cantidad",
+            "precio",
+            "nocional_usdt",
+            "comision_usdt",
+            "deslizamiento_usdt",
+            "pnl_realizado_usdt",
+        ]
+    )
+
+    conn = _open_db(base_dir, "paper")
+    try:
+        acc = conn.execute("SELECT id FROM paper_accounts LIMIT 1").fetchone()
+        if not acc:
+            return buf.getvalue().strip()
+        acc_id = acc[0]
+
+        fills = conn.execute(
+            """SELECT executed_at, pair, side, quantity, fill_price, gross_notional, fee, slippage_cost
+               FROM paper_fills WHERE account_id = ?
+               ORDER BY executed_at ASC, id ASC""",
+            (acc_id,),
+        ).fetchall()
+        for r in fills:
+            writer.writerow(
+                [
+                    "fill",
+                    r[0],
+                    r[1],
+                    r[2],
+                    f"{float(r[3]):.8f}",
+                    f"{float(r[4]):.4f}",
+                    f"{float(r[5]):.2f}",
+                    f"{float(r[6]):.4f}",
+                    f"{float(r[7]):.4f}",
+                    "",
+                ]
+            )
+
+        closed_pos = conn.execute(
+            """SELECT closed_at, pair, avg_entry_price, realized_pnl
+               FROM paper_positions WHERE account_id = ? AND status = 'closed'
+               ORDER BY closed_at ASC, id ASC""",
+            (acc_id,),
+        ).fetchall()
+        for p in closed_pos:
+            writer.writerow(
+                [
+                    "cierre",
+                    p[0] or "",
+                    p[1],
+                    "closed",
+                    "",
+                    f"{float(p[2]):.4f}",
+                    "",
+                    "",
+                    "",
+                    f"{float(p[3]):.4f}",
+                ]
+            )
+        return buf.getvalue().strip()
+    finally:
+        conn.close()

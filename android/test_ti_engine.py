@@ -680,6 +680,28 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertIn("- Rendimiento cerrado (2 ops):", report)
             self.assertIn("Desglose costes:", report)
 
+    def test_paper_csv_export_header_and_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            empty_csv = ti_engine.build_paper_csv_export(tmp)
+            self.assertEqual(
+                empty_csv,
+                "tipo,fecha_utc,par,lado,cantidad,precio,nocional_usdt,comision_usdt,deslizamiento_usdt,pnl_realizado_usdt",
+            )
+
+            ti_engine.create_paper_account(tmp, "CsvTest", 10000.0)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 250.0, 50000.0)
+            ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 52500.0)
+
+            csv_text = ti_engine.build_paper_csv_export(tmp)
+            rows = csv_text.splitlines()
+            # 1 header + 2 fills + 1 closed position summary
+            self.assertEqual(len(rows), 4)
+            self.assertTrue(rows[1].startswith("fill,"))
+            self.assertTrue(rows[2].startswith("fill,"))
+            self.assertTrue(rows[3].startswith("cierre,"))
+            self.assertIn("BTC/USDT", rows[3])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,8 @@ class CandleChartView(context: Context) : View(context) {
 
     private var pairLabel: String = "BTC/USDT"
     private var timeframeLabel: String = "15m"
+    private var qualityLabel: String = ""
+    private var qualityColor: Int = Color.parseColor("#059669")
     private var candles: List<Candle> = emptyList()
     private var ema20: List<Double?> = emptyList()
     private var ema50: List<Double?> = emptyList()
@@ -119,8 +121,31 @@ class CandleChartView(context: Context) : View(context) {
             candles = emptyList()
             ema20 = emptyList()
             ema50 = emptyList()
+            qualityLabel = ""
             invalidate()
             return
+        }
+        val meta = chartJson.optJSONObject("meta")
+        if (meta != null) {
+            val fresh = meta.optBoolean("freshnessOk", true)
+            val intact = meta.optBoolean("integrityOk", true)
+            val gaps = meta.optInt("gaps", 0)
+            when {
+                !fresh || !intact -> {
+                    qualityLabel = "ATRASO"
+                    qualityColor = Color.parseColor("#DC2626")
+                }
+                gaps > 0 -> {
+                    qualityLabel = "HUECOS:$gaps"
+                    qualityColor = Color.parseColor("#D97706")
+                }
+                else -> {
+                    qualityLabel = "OK"
+                    qualityColor = Color.parseColor("#059669")
+                }
+            }
+        } else {
+            qualityLabel = ""
         }
         val cArr = chartJson.optJSONArray("candles")
         val e20Arr = chartJson.optJSONArray("ema20")
@@ -184,9 +209,14 @@ class CandleChartView(context: Context) : View(context) {
         val titleText = if (candles.isEmpty()) {
             "$pairLabel · $timeframeLabel"
         } else {
-            "$pairLabel · $timeframeLabel · últimas ${candles.size} velas cerradas"
+            "$pairLabel · $timeframeLabel · ${candles.size} velas"
         }
         canvas.drawText(titleText, pad, headerY, headerPaint)
+        if (qualityLabel.isNotEmpty() && candles.isNotEmpty()) {
+            val tx = pad + headerPaint.measureText(titleText) + dp(6f)
+            legendPaint.color = qualityColor
+            canvas.drawText("[$qualityLabel]", tx, headerY, legendPaint)
+        }
 
         // Legend top-right
         val e50Label = "EMA50"
