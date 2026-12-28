@@ -874,6 +874,43 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertIn(" | BH ", report)
             self.assertIn(" | α ", report)
 
+    def test_compute_paper_risk_plan_and_net_rr(self):
+        self.assertIsNone(ti_engine.compute_paper_risk_plan(None, 100.0))
+        self.assertIsNone(ti_engine.compute_paper_risk_plan(50000.0, 0.0))
+
+        # High ATR (1000 on 50000 = 2%) -> raw notional capped cleanly at 25% (2500 USDT)
+        plan = ti_engine.compute_paper_risk_plan(50000.0, 1000.0, account_equity=10000.0)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["stopPrice"], 48500.0)
+        self.assertEqual(plan["tp1Price"], 52000.0)
+        self.assertEqual(plan["tp2Price"], 53000.0)
+        # Cost = 150 USDT round trip -> net RR TP2 = (3000-150)/(1500+150) = 2850/1650 = 1.73
+        self.assertAlmostEqual(plan["netRrToTp2"], round(2850.0 / 1650.0, 2), places=2)
+        self.assertLess(plan["netRrToTp2"], 2.0)  # Strictly lower than gross 2.0 RR
+        self.assertEqual(plan["suggestedNotionalUsdt"], 2500.0)
+        self.assertTrue(plan["cappedByPairLimit"])
+
+        # Very large ATR (5000 on 50000 = 10%) -> sized below 25% cap strictly by 1% risk budget (100 USDT)
+        wide = ti_engine.compute_paper_risk_plan(50000.0, 5000.0, account_equity=10000.0)
+        self.assertFalse(wide["cappedByPairLimit"])
+        self.assertLess(wide["suggestedNotionalUsdt"], 1000.0)
+
+        # Embedded cleanly inside build_live_six_agent_report without authorizing orders
+        tf_mock = {
+            "15m": {
+                "freshnessOk": True,
+                "integrityOk": True,
+                "gaps": 0,
+                "lastClose": 50000.0,
+                "bias": "BULLISH",
+                "indicators": {"atr14": 1000.0, "rsi14": 58.0, "ema20": 49800.0, "ema50": 49500.0},
+            }
+        }
+        rep = ti_engine.build_live_six_agent_report("BTC/USDT", tf_mock)
+        self.assertEqual(rep["decision"], "WAIT")
+        self.assertEqual(rep["execution"], "NOT_AUTHORIZED")
+        self.assertIsNotNone(rep["riskPlan"])
+
 
 if __name__ == "__main__":
     unittest.main()

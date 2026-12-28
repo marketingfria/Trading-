@@ -1552,6 +1552,63 @@ def evaluate_multitimeframe_alignment(biases: dict[str, str]) -> str:
     return "MIXED"
 
 
+def compute_paper_risk_plan(
+    last_close: float | None,
+    atr14: float | None,
+    account_equity: float = 10000.0,
+    risk_pct: float = 0.01,
+    max_pair_pct: float = 0.25,
+) -> dict[str, Any] | None:
+    """Calcula niveles educativos PAPER basados en ATR14 (SL 1.5x, TP1 2x, TP2 3x) con costes ida/vuelta.
+    Nunca ejecuta órdenes ni sustituye la aprobación de Holdout."""
+    if last_close is None or atr14 is None or last_close <= 0 or atr14 <= 0:
+        return None
+    price = float(last_close)
+    atr = float(atr14)
+    equity = max(float(account_equity), 0.0)
+    round_trip_cost_rate = (COMMISSION_RATE + SLIPPAGE_RATE) * 2.0  # 0.30%
+    cost_abs = price * round_trip_cost_rate
+
+    sl_dist = atr * 1.5
+    tp1_dist = atr * 2.0
+    tp2_dist = atr * 3.0
+
+    stop_price = max(0.0, price - sl_dist)
+    tp1_price = price + tp1_dist
+    tp2_price = price + tp2_dist
+
+    # Riesgo/recompensa neto tras descontar comisión y deslizamiento ida/vuelta
+    net_loss_at_sl = sl_dist + cost_abs
+    net_gain_at_tp1 = tp1_dist - cost_abs
+    net_gain_at_tp2 = tp2_dist - cost_abs
+    net_rr_tp1 = round(net_gain_at_tp1 / net_loss_at_sl, 2) if net_loss_at_sl > 0 else 0.0
+    net_rr_tp2 = round(net_gain_at_tp2 / net_loss_at_sl, 2) if net_loss_at_sl > 0 else 0.0
+
+    # Tamaño sugerido arriesgando risk_pct del capital, limitado al tope de 25% por par
+    risk_usdt = equity * float(risk_pct)
+    stop_pct_with_costs = net_loss_at_sl / price
+    raw_notional = (risk_usdt / stop_pct_with_costs) if stop_pct_with_costs > 0 else 0.0
+    cap_notional = equity * float(max_pair_pct)
+    suggested_notional = min(raw_notional, cap_notional)
+
+    return {
+        "available": True,
+        "reference": "LONG_EDUCATIONAL_PAPER",
+        "entryPrice": round(price, 4),
+        "atr14": round(atr, 4),
+        "stopPrice": round(stop_price, 4),
+        "stopPct": round((sl_dist / price) * 100.0, 2),
+        "tp1Price": round(tp1_price, 4),
+        "tp2Price": round(tp2_price, 4),
+        "roundTripCostPct": round(round_trip_cost_rate * 100.0, 3),
+        "netRrToTp1": net_rr_tp1,
+        "netRrToTp2": net_rr_tp2,
+        "riskAmountUsdt": round(risk_usdt, 2),
+        "suggestedNotionalUsdt": round(suggested_notional, 2),
+        "cappedByPairLimit": raw_notional > cap_notional + 1e-9,
+    }
+
+
 def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Evalúa los 6 agentes independientes con datos cerrados multitemporales (4h/1h/15m/5m, fail-closed)."""
     tfs = [tf for tf in ("4h", "1h", "15m", "5m") if tf in tf_results]
@@ -1572,6 +1629,7 @@ def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]
     round_trip_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2 * 100, 3)  # 0.300%
     atr_pct = round((atr14 / last_close) * 100, 3) if (atr14 and last_close and last_close > 0) else None
     cost_edge_ok = (atr_pct is not None) and (atr_pct >= round_trip_cost_pct * 1.5)
+    risk_plan = compute_paper_risk_plan(last_close, atr14)
 
     gaps_total = sum(int(tf_results.get(tf, {}).get("gaps", 0)) for tf in tfs)
     tf_label = "/".join(tfs)
@@ -1604,6 +1662,7 @@ def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]
         "atrPct": atr_pct,
         "roundTripCostPct": round_trip_cost_pct,
         "costEdgeOk": cost_edge_ok,
+        "riskPlan": risk_plan,
         "decision": "WAIT",
         "strategy": "DISABLED",
         "execution": "NOT_AUTHORIZED",

@@ -804,6 +804,15 @@ class MainActivity : AppCompatActivity() {
                             val flag = if (a.optBoolean("ok")) "OK" else "AVISO"
                             append("• ${a.optString("id")} [$flag]: ${a.optString("detail")}\n")
                         }
+                        val rp = sup.optJSONObject("riskPlan")
+                        if (rp != null && rp.optBoolean("available")) {
+                            val capTag = if (rp.optBoolean("cappedByPairLimit")) " (tope 25%)" else ""
+                            append("\nREFERENCIA RIESGO PAPER (no es orden automática):\n")
+                            append("• SL 1.5×ATR: ${rp.optDouble("stopPrice")} (-${rp.optDouble("stopPct")}%)\n")
+                            append("• TP1 2×ATR: ${rp.optDouble("tp1Price")} (RR neto 1:${rp.optDouble("netRrToTp1")})\n")
+                            append("• TP2 3×ATR: ${rp.optDouble("tp2Price")} (RR neto 1:${rp.optDouble("netRrToTp2")})\n")
+                            append("• Tamaño ref. 1% riesgo: ${rp.optDouble("suggestedNotionalUsdt")} USDT$capTag\n")
+                        }
                         append("DECISIÓN: ${res.optString("decision")} (${res.optString("execution")})")
                     }
                     lastLiveAnalysisReport = reportText
