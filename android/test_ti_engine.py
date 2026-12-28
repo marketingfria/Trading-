@@ -1144,6 +1144,115 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertEqual(third["triggeredCount"], 2)
         self.assertEqual(third["activeCount"], 1)
 
+    def test_paper_portfolio_risk_breakdown_and_caps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            no_acc = json.loads(ti_engine.get_paper_portfolio_risk_breakdown(tmp))
+            self.assertFalse(no_acc["hasAccount"])
+
+            ti_engine.create_paper_account(tmp, "Cartera Riesgo", 10000.0)
+            cash_only = json.loads(ti_engine.get_paper_portfolio_risk_breakdown(tmp))
+            self.assertTrue(cash_only["hasAccount"])
+            self.assertEqual(cash_only["valuationSource"], "CASH_ONLY")
+            self.assertEqual(cash_only["totalExposurePct"], 0.0)
+            self.assertEqual(cash_only["remainingTotalBudgetUsdt"], 6000.0)
+
+            # Open 2700 USDT BTC (exceeds 25% cap) + 1000 USDT ETH (OK)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 2700.0, 50000.0)
+            ti_engine.execute_paper_buy_cycle(tmp, "ETH/USDT", 1000.0, 2500.0)
+
+            # Missing mark for ETH -> explicit COST_BASIS fallback + UNVALUED_POSITIONS flag
+            partial = json.loads(
+                ti_engine.get_paper_portfolio_risk_breakdown(tmp, json.dumps({"BTC/USDT": 51000.0}))
+            )
+            self.assertEqual(partial["valuationSource"], "COST_BASIS")
+            self.assertIn("UNVALUED_POSITIONS", partial["flags"])
+            self.assertIn("PAIR_CAP_EXCEEDED", partial["flags"])
+
+            # Full live prices -> exact MARK_TO_MARKET valuation
+            full = json.loads(
+                ti_engine.get_paper_portfolio_risk_breakdown(
+                    tmp, json.dumps({"BTC/USDT": 51000.0, "ETH/USDT": 2500.0})
+                )
+            )
+            self.assertEqual(full["valuationSource"], "MARK_TO_MARKET")
+            self.assertNotIn("UNVALUED_POSITIONS", full["flags"])
+            self.assertIn("PAIR_CAP_EXCEEDED", full["flags"])
+            btc = [p for p in full["pairs"] if p["pair"] == "BTC/USDT"][0]
+            sol = [p for p in full["pairs"] if p["pair"] == "SOL/USDT"][0]
+            self.assertEqual(btc["status"], "OVER_CAP")
+            self.assertEqual(btc["headroomUsdt"], 0.0)
+            self.assertGreater(btc["netUnrealizedPnl"], 0.0)
+            self.assertEqual(sol["status"], "NO_POSITION")
+            self.assertGreater(full["costDragPct"], 0.0)
+
+    def test_paper_pair_journal_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "Cartera Diario", 10000.0)
+            bad = json.loads(ti_engine.get_paper_pair_journal(tmp, "XRP/USDT"))
+            self.assertFalse(bad["hasAccount"])
+
+            # One winning closed trade on BTC, one open trade on ETH, zero on SOL
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+            ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0, None)
+            ti_engine.execute_paper_buy_cycle(tmp, "ETH/USDT", 500.0, 2500.0)
+
+            btc_j = json.loads(ti_engine.get_paper_pair_journal(tmp, "BTC/USDT"))
+            self.assertTrue(btc_j["hasAccount"])
+            self.assertFalse(btc_j["hasOpenPosition"])
+            self.assertEqual(btc_j["fillsCount"], 2)
+            self.assertEqual(btc_j["buyCount"], 1)
+            self.assertEqual(btc_j["sellCount"], 1)
+            self.assertEqual(btc_j["closedTrades"], 1)
+            self.assertEqual(btc_j["winCount"], 1)
+            self.assertEqual(btc_j["winRatePct"], 100.0)
+            self.assertGreater(btc_j["realizedPnl"], 0.0)
+            self.assertEqual(len(btc_j["lastFills"]), 2)
+
+            eth_j = json.loads(ti_engine.get_paper_pair_journal(tmp, "ETH/USDT"))
+            self.assertTrue(eth_j["hasOpenPosition"])
+            self.assertEqual(eth_j["closedTrades"], 0)
+            self.assertEqual(eth_j["fillsCount"], 1)
+
+            sol_j = json.loads(ti_engine.get_paper_pair_journal(tmp, "SOL/USDT"))
+            self.assertFalse(sol_j["hasOpenPosition"])
+            self.assertEqual(sol_j["fillsCount"], 0)
+
+    def test_dedupe_append_price_alerts_and_cap(self):
+        existing = [
+            {"id": "e1", "pair": "BTC/USDT", "direction": "below", "target": 90000.0, "triggered": False},
+            {"id": "e2", "pair": "BTC/USDT", "direction": "above", "target": 95000.0, "triggered": True},
+        ]
+        candidates = [
+            {"pair": "BTC/USDT", "direction": "below", "target": 90000.0},  # duplicate active
+            {"pair": "BTC/USDT", "direction": "above", "target": 95000.0},  # allowed (existing is triggered)
+            {"pair": "ETH/USDT", "direction": "above", "target": 3200.0},
+            {"pair": "DOGE/USDT", "direction": "above", "target": 1.0},     # invalid pair
+        ]
+        res = json.loads(
+            ti_engine.dedupe_append_price_alerts(json.dumps(existing), json.dumps(candidates), max_active=2)
+        )
+        # Only 1 new active slot remains (max_active=2 with e1 already active)
+        self.assertEqual(res["addedCount"], 1)
+        self.assertEqual(res["skippedDuplicates"], 1)
+        self.assertEqual(res["skippedCap"], 1)
+        self.assertEqual(res["skippedInvalid"], 1)
+        self.assertEqual(res["activeCount"], 2)
+
+        # Adding SL + TP2 with generous cap adds both cleanly
+        pair_res = json.loads(
+            ti_engine.dedupe_append_price_alerts(
+                "[]",
+                json.dumps([
+                    {"pair": "SOL/USDT", "direction": "below", "target": 140.5},
+                    {"pair": "SOL/USDT", "direction": "above", "target": 162.0},
+                ]),
+            )
+        )
+        self.assertEqual(pair_res["addedCount"], 2)
+        self.assertEqual(pair_res["activeCount"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

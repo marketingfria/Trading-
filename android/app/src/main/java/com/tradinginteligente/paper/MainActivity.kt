@@ -34,11 +34,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var equityCurveView: EquityCurveView
     private lateinit var agentsText: TextView
     private lateinit var paperText: TextView
+    private lateinit var riskBreakdownText: TextView
     private lateinit var automationText: TextView
     private lateinit var evidenceText: TextView
     private lateinit var backupText: TextView
     private lateinit var auditText: TextView
     private lateinit var historyText: TextView
+    private lateinit var pairJournalText: TextView
     private lateinit var scannerText: TextView
     private lateinit var marketBtn: Button
     private lateinit var scanBtn: Button
@@ -83,6 +85,7 @@ class MainActivity : AppCompatActivity() {
     private var lastScannerReport: String = "Sin escaneo de 3 pares ejecutado aún."
     private var lastMultipairEvalReport: String = "Sin comparativa Walk-Forward de 3 pares aún."
     private var lastAlertsReport: String = "Sin alertas locales configuradas."
+    private var lastRiskBreakdownReport: String = "Sin desglose de exposición calculado aún."
 
     private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
 
@@ -170,6 +173,16 @@ class MainActivity : AppCompatActivity() {
             setTextIsSelectable(true)
         }
 
+        riskBreakdownText = TextView(this).apply {
+            text = "RIESGO Y EXPOSICIÓN · Topes 25% por par / 60% total"
+            textSize = 11.2f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#0F766E"))
+            setLineSpacing(5f, 1.0f)
+            setPadding(0, dp(8f), 0, 0)
+            setTextIsSelectable(true)
+        }
+
         automationText = TextView(this).apply {
             text = "AUTOMATIZACIÓN · WorkManager inicializando..."
             textSize = 12f
@@ -221,6 +234,16 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#334155"))
             setLineSpacing(5f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
+        pairJournalText = TextView(this).apply {
+            text = "DIARIO $selectedPair · Sin operaciones en este par."
+            textSize = 11.2f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#1E3A8A"))
+            setLineSpacing(5f, 1.0f)
+            setPadding(0, dp(6f), 0, dp(4f))
             setTextIsSelectable(true)
         }
 
@@ -495,7 +518,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(12f)))
         root.addView(makeCard(listOf(agentsText)))
         root.addView(makeSpacer(dp(12f)))
-        root.addView(makeCard(listOf(paperText)))
+        root.addView(makeCard(listOf(paperText, riskBreakdownText)))
         root.addView(makeSpacer(dp(12f)))
         root.addView(makeCollapsibleSection("Escáner rápido (BTC · ETH · SOL)", listOf(scannerText, scanBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
@@ -563,7 +586,8 @@ class MainActivity : AppCompatActivity() {
         alertActionsRow.addView(alertEvalBtn)
         alertActionsRow.addView(alertCleanBtn)
         alertActionsRow.addView(alertResetBtn)
-        root.addView(makeCollapsibleSection("Alertas de precio locales (PAPER)", listOf(alertsText, alertPriceInput, alertDirRow, alertCreateBtn, alertActionsRow), initiallyExpanded = false))
+        val alertFromRiskBtn = makeButton("Cargar SL y TP2 del análisis", "#7C3AED") { addAlertsFromRiskPlan() }
+        root.addView(makeCollapsibleSection("Alertas de precio locales (PAPER)", listOf(alertsText, alertPriceInput, alertDirRow, alertCreateBtn, alertFromRiskBtn, alertActionsRow), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         val copyEvCsvBtn = makeButton("Copiar evidencias CSV", "#5B21B6") { copyEvidenceCsv() }
         root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, multipairEvalText, evalTfRow, evalBtn, evalAllBtn, copyEvCsvBtn), initiallyExpanded = false))
@@ -575,7 +599,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeCollapsibleSection("Auditoría y eventos recientes", listOf(auditText), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         val copyCsvBtn = makeButton("Copiar historial CSV PAPER", "#0F766E") { copyPaperCsv() }
-        root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(equityCurveView, historyText, copyCsvBtn), initiallyExpanded = false))
+        root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(equityCurveView, pairJournalText, historyText, copyCsvBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(14f)))
         root.addView(marketBtn)
         root.addView(makeSpacer(dp(8f)))
@@ -671,6 +695,8 @@ class MainActivity : AppCompatActivity() {
         sellPaperBtn.text = sellLabelFor(selectedSellFraction, selectedPair)
         fullPairBtn.text = "Usar $selectedPair en 60m"
         alertCreateBtn.text = "Crear alerta ($selectedPair)"
+        syncChartAlerts()
+        refreshPairJournal()
         renderActiveChart()
     }
 
@@ -1334,6 +1360,65 @@ class MainActivity : AppCompatActivity() {
             if (posLines.isNotEmpty()) append(posLines.toString())
             append("Ecuación contable: ${if (eq.optBoolean("balanced")) "CUADRADA" else "ERROR"} (dif ${eq.optDouble("difference")})")
         }
+        refreshRiskBreakdown()
+        refreshPairJournal()
+    }
+
+    private fun refreshRiskBreakdown() {
+        val pricesObj = JSONObject()
+        lastLivePrices.forEach { (k, v) -> pricesObj.put(k, v) }
+        val pricesJson = pricesObj.toString()
+        Thread {
+            try {
+                val rb = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("get_paper_portfolio_risk_breakdown", dbDirPath(), pricesJson)
+                        .toString()
+                )
+                if (!rb.optBoolean("hasAccount")) {
+                    val emptyMsg = "RIESGO Y EXPOSICIÓN · Sin cartera creada."
+                    lastRiskBreakdownReport = emptyMsg
+                    runOnUiThread { riskBreakdownText.text = emptyMsg }
+                    return@Thread
+                }
+                val srcLabel = when (rb.optString("valuationSource")) {
+                    "MARK_TO_MARKET" -> "tiempo real"
+                    "COST_BASIS" -> "base de costo"
+                    else -> "efectivo"
+                }
+                val lines = StringBuilder()
+                lines.append("EXPOSICIÓN ($srcLabel · tope ${rb.optDouble("maxPairPct").toInt()}% par / ${rb.optDouble("maxTotalPct").toInt()}% total)\n")
+                lines.append("Total: ${rb.optDouble("totalExposurePct")}% · Margen total: ${rb.optDouble("remainingTotalBudgetUsdt")} USDT · Costes: ${rb.optDouble("costDragPct")}%\n")
+                val pairs = rb.optJSONArray("pairs")
+                if (pairs != null) {
+                    for (i in 0 until pairs.length()) {
+                        val p = pairs.getJSONObject(i)
+                        val st = when (p.optString("status")) {
+                            "OVER_CAP" -> "EXCESO"
+                            "NEAR_CAP" -> "CERCA"
+                            "OK" -> "OK"
+                            else -> "LIBRE"
+                        }
+                        lines.append("  • ${p.optString("pair")}: ${p.optDouble("exposurePct")}% [$st] (margen ${p.optDouble("headroomUsdt")} USDT)\n")
+                    }
+                }
+                val flags = rb.optJSONArray("flags")
+                if (flags != null && flags.length() > 0) {
+                    val fl = (0 until flags.length()).joinToString(", ") { flags.optString(it) }
+                    lines.append("Avisos: $fl")
+                }
+                val textOut = lines.toString().trim()
+                lastRiskBreakdownReport = textOut
+                runOnUiThread {
+                    riskBreakdownText.text = textOut
+                    riskBreakdownText.setTextColor(
+                        Color.parseColor(if (flags != null && flags.length() > 0) "#B45309" else "#0F766E")
+                    )
+                }
+            } catch (_: Exception) {
+                // Silencioso para no interrumpir el resumen principal PAPER
+            }
+        }.start()
     }
 
     private fun renderAutomationSummary(auto: JSONObject) {
@@ -1552,6 +1637,7 @@ class MainActivity : AppCompatActivity() {
         val scannerSnapshot = lastScannerReport
         val multipairSnapshot = lastMultipairEvalReport
         val alertsSnapshot = lastAlertsReport
+        val riskSnapshot = lastRiskBreakdownReport
         Thread {
             try {
                 val pyReport = ensurePython().getModule("ti_engine")
@@ -1567,6 +1653,9 @@ class MainActivity : AppCompatActivity() {
                     append("\n\n")
                     append("[ESCÁNER 3 PARES]\n")
                     append(scannerSnapshot)
+                    append("\n\n")
+                    append("[EXPOSICIÓN Y RIESGO PAPER]\n")
+                    append(riskSnapshot)
                     append("\n\n")
                     append("[ALERTAS LOCALES]\n")
                     append(alertsSnapshot)
@@ -1811,25 +1900,97 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Ingresa un precio objetivo positivo.", Toast.LENGTH_SHORT).show()
             return
         }
-        val arr = try {
-            JSONArray(loadStoredAlertsJson())
-        } catch (_: Exception) {
-            JSONArray()
+        val candidates = JSONArray().apply {
+            put(JSONObject().apply {
+                put("pair", selectedPair)
+                put("direction", selectedAlertDir)
+                put("target", target)
+            })
         }
-        val item = JSONObject().apply {
-            put("id", "alr-${System.currentTimeMillis()}")
-            put("pair", selectedPair)
-            put("direction", selectedAlertDir)
-            put("target", target)
-            put("triggered", false)
-        }
-        arr.put(item)
-        saveStoredAlertsJson(arr.toString())
-        alertPriceInput.setText("")
-        renderStoredAlerts()
-        evaluateStoredAlerts(showFeedback = false)
         val sym = if (selectedAlertDir == "above") "≥" else "≤"
-        Toast.makeText(this, "Alerta local creada: $selectedPair $sym $target", Toast.LENGTH_SHORT).show()
+        appendAlertsWithPython(
+            candidates,
+            clearInput = true,
+            successMsg = "Alerta local creada: $selectedPair $sym $target",
+        )
+    }
+
+    private fun addAlertsFromRiskPlan() {
+        val tfMap = lastChartsByPairTf[selectedPair]
+        val chartObj = tfMap?.optJSONObject(selectedChartTf) ?: tfMap?.optJSONObject("15m")
+        val rp = chartObj?.optJSONObject("riskPlan")
+        if (rp == null || !rp.optBoolean("available")) {
+            Toast.makeText(this, "Analiza primero $selectedPair para cargar SL y TP2.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sl = rp.optDouble("stopPrice", 0.0)
+        val tp2 = rp.optDouble("tp2Price", 0.0)
+        val candidates = JSONArray()
+        if (sl > 0.0) {
+            candidates.put(JSONObject().apply {
+                put("pair", selectedPair)
+                put("direction", "below")
+                put("target", sl)
+            })
+        }
+        if (tp2 > 0.0) {
+            candidates.put(JSONObject().apply {
+                put("pair", selectedPair)
+                put("direction", "above")
+                put("target", tp2)
+            })
+        }
+        if (candidates.length() == 0) {
+            Toast.makeText(this, "No hay niveles SL/TP2 válidos disponibles.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        appendAlertsWithPython(
+            candidates,
+            clearInput = false,
+            successMsg = "Alertas SL/TP2 cargadas para $selectedPair ($selectedChartTf).",
+        )
+    }
+
+    private fun appendAlertsWithPython(
+        candidates: JSONArray,
+        clearInput: Boolean,
+        successMsg: String,
+    ) {
+        val existing = loadStoredAlertsJson()
+        val candStr = candidates.toString()
+        Thread {
+            try {
+                val res = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("dedupe_append_price_alerts", existing, candStr)
+                        .toString()
+                )
+                val updated = res.optJSONArray("alerts") ?: JSONArray()
+                saveStoredAlertsJson(updated.toString())
+                val added = res.optInt("addedCount", 0)
+                val dups = res.optInt("skippedDuplicates", 0)
+                val cap = res.optInt("skippedCap", 0)
+                runOnUiThread {
+                    if (clearInput && added > 0) alertPriceInput.setText("")
+                    renderStoredAlerts()
+                    if (added > 0) {
+                        evaluateStoredAlerts(showFeedback = false)
+                        val note = if (dups > 0) " ($dups duplicada/s omitida/s)" else ""
+                        Toast.makeText(this, "$successMsg$note", Toast.LENGTH_LONG).show()
+                    } else if (cap > 0) {
+                        Toast.makeText(this, "Tope alcanzado: máximo ${res.optInt("maxActive", 20)} alertas activas.", Toast.LENGTH_LONG).show()
+                    } else if (dups > 0) {
+                        Toast.makeText(this, "Esas alertas ya están activas en $selectedPair.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "No se añadieron alertas válidas.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Error guardando alerta: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun clearTriggeredAlerts() {
@@ -1865,6 +2026,57 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun syncChartAlerts() {
+        val arr = try {
+            JSONArray(loadStoredAlertsJson())
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        val lines = mutableListOf<Pair<String, Double>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (!o.optBoolean("triggered", false) && o.optString("pair") == selectedPair) {
+                val dir = o.optString("direction", "above")
+                val target = o.optDouble("target", 0.0)
+                if (target > 0.0) lines.add(dir to target)
+            }
+        }
+        candleChart.setAlertLines(lines)
+    }
+
+    private fun refreshPairJournal() {
+        val pair = selectedPair
+        Thread {
+            try {
+                val pj = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("get_paper_pair_journal", dbDirPath(), pair)
+                        .toString()
+                )
+                val msg = if (!pj.optBoolean("hasAccount")) {
+                    "DIARIO $pair · Sin cartera PAPER creada."
+                } else {
+                    val fills = pj.optInt("fillsCount")
+                    if (fills == 0) {
+                        "DIARIO $pair · Sin operaciones registradas aún."
+                    } else {
+                        val openStr = if (pj.optBoolean("hasOpenPosition")) {
+                            "Abierta ${pj.optDouble("openQuantity")} @ ${pj.optDouble("openAvgEntry")}"
+                        } else {
+                            "Sin posición abierta"
+                        }
+                        "DIARIO $pair · $openStr\n" +
+                            "Fills: $fills (${pj.optInt("buyCount")}C/${pj.optInt("sellCount")}V) · Cerradas: ${pj.optInt("closedTrades")} · Acierto: ${pj.optDouble("winRatePct")}%\n" +
+                            "PnL realizado: ${pj.optDouble("realizedPnl")} USDT · Costes: ${pj.optDouble("totalCosts")} USDT (mejor ${pj.optDouble("bestTradePnl")} / peor ${pj.optDouble("worstTradePnl")})"
+                    }
+                }
+                runOnUiThread { pairJournalText.text = msg }
+            } catch (_: Exception) {
+                // Silencioso para no interrumpir la UI principal
+            }
+        }.start()
+    }
+
     private fun renderStoredAlerts() {
         val arr = try {
             JSONArray(loadStoredAlertsJson())
@@ -1875,6 +2087,7 @@ class MainActivity : AppCompatActivity() {
             val msg = "ALERTAS LOCALES (PAPER · solo informativas)\nSin alertas guardadas. Elige par, dirección y precio."
             lastAlertsReport = msg
             alertsText.text = msg
+            syncChartAlerts()
             return
         }
         var active = 0
@@ -1897,6 +2110,7 @@ class MainActivity : AppCompatActivity() {
         val out = (header + lines.toString()).trim()
         lastAlertsReport = out
         alertsText.text = out
+        syncChartAlerts()
     }
 
     private fun evaluateStoredAlerts(showFeedback: Boolean) {

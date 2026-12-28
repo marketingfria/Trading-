@@ -36,6 +36,7 @@ class CandleChartView(context: Context) : View(context) {
     private var slPrice: Double? = null
     private var tp1Price: Double? = null
     private var tp2Price: Double? = null
+    private var alertLines: List<Pair<String, Double>> = emptyList()
     private var candles: List<Candle> = emptyList()
     private var ema20: List<Double?> = emptyList()
     private var ema50: List<Double?> = emptyList()
@@ -128,9 +129,30 @@ class CandleChartView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT_BOLD
     }
 
+    private val alertLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#7C3AED")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.05f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(3f), dp(3f)), 0f)
+    }
+    private val alertTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#7C3AED")
+        textSize = sp(8.5f)
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.RIGHT
+    }
+
     fun setShowRiskLevels(show: Boolean) {
         if (showRiskLevels != show) {
             showRiskLevels = show
+            invalidate()
+        }
+    }
+
+    fun setAlertLines(lines: List<Pair<String, Double>>) {
+        val clean = lines.filter { (dir, price) -> (dir == "above" || dir == "below") && price.isFinite() && price > 0.0 }
+        if (alertLines != clean) {
+            alertLines = clean
             invalidate()
         }
     }
@@ -303,6 +325,24 @@ class CandleChartView(context: Context) : View(context) {
         }
         if (!minPrice.isFinite() || !maxPrice.isFinite()) return
 
+        // Expand Y-axis for active alerts ONLY within ±25% of candle range mid so candles stay readable
+        val refMid = (minPrice + maxPrice) * 0.5
+        val maxAlertDist = refMid * 0.25
+        val inRangeAlerts = mutableListOf<Pair<String, Double>>()
+        var hasAboveClipped = false
+        var hasBelowClipped = false
+        alertLines.forEach { (dir, target) ->
+            if (abs(target - refMid) <= maxAlertDist) {
+                inRangeAlerts.add(dir to target)
+                if (target < minPrice) minPrice = target
+                if (target > maxPrice) maxPrice = target
+            } else if (target > maxPrice) {
+                hasAboveClipped = true
+            } else {
+                hasBelowClipped = true
+            }
+        }
+
         var span = maxPrice - minPrice
         if (span <= 0.0) {
             span = max(abs(maxPrice) * 0.01, 1.0)
@@ -404,6 +444,21 @@ class CandleChartView(context: Context) : View(context) {
                     canvas.drawText("$tag ${formatPrice(lvl)}", plotLeft + dp(2f), lblY, riskTextPaint)
                 }
             }
+        }
+
+        // Active local price alerts for this pair (violet dashed lines on right side)
+        inRangeAlerts.forEach { (dir, target) ->
+            val ay = yFor(target)
+            canvas.drawLine(plotLeft, ay, plotRight, ay, alertLinePaint)
+            val sym = if (dir == "below") "≤" else "≥"
+            val lblY = (ay - dp(2.5f)).coerceIn(plotTop + dp(8f), plotBottom - dp(2f))
+            canvas.drawText("ALR$sym ${formatPrice(target)}", plotRight - dp(2f), lblY, alertTextPaint)
+        }
+        if (hasAboveClipped) {
+            canvas.drawText("▲ ALR lejana", plotRight - dp(2f), plotTop + dp(8f), alertTextPaint)
+        }
+        if (hasBelowClipped) {
+            canvas.drawText("▼ ALR lejana", plotRight - dp(2f), plotBottom - dp(2f), alertTextPaint)
         }
 
         // Last close dashed line + badge

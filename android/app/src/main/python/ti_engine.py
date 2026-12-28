@@ -2781,6 +2781,355 @@ def evaluate_price_alerts(alerts_json: str, prices_json: str) -> str:
     )
 
 
+def get_paper_portfolio_risk_breakdown(
+    base_dir: str,
+    prices_json: str = "{}",
+    max_pair_pct: float = 0.25,
+    max_total_pct: float = 0.60,
+) -> str:
+    """Calcula desglose de exposición por par, margen disponible antes de topes (25%/60%) y arrastre de costes PAPER."""
+    try:
+        raw_prices = json.loads(prices_json) if prices_json else {}
+    except Exception:
+        raw_prices = {}
+    if not isinstance(raw_prices, dict):
+        raw_prices = {}
+
+    paper = json.loads(get_paper_summary(base_dir))
+    if not paper.get("hasAccount"):
+        return json.dumps(
+            {
+                "hasAccount": False,
+                "valuationSource": "NONE",
+                "equityBaseUsdt": 0.0,
+                "totalExposureUsdt": 0.0,
+                "totalExposurePct": 0.0,
+                "remainingTotalBudgetUsdt": 0.0,
+                "maxPairPct": round(max_pair_pct * 100.0, 1),
+                "maxTotalPct": round(max_total_pct * 100.0, 1),
+                "totalCostsUsdt": 0.0,
+                "costDragPct": 0.0,
+                "flags": [],
+                "pairs": [],
+            },
+            ensure_ascii=False,
+        )
+
+    cash = float(paper.get("availableCash", 0.0))
+    initial_bal = float(paper.get("initialBalance", 0.0))
+    deposits = float(paper.get("virtualDeposits", 0.0))
+    total_costs = float(paper.get("totalCosts", 0.0))
+    base_capital = max(initial_bal + deposits, 1e-9)
+    cost_drag_pct = (total_costs / base_capital) * 100.0
+    cost_rate = COMMISSION_RATE + SLIPPAGE_RATE
+
+    open_map: dict[str, dict[str, Any]] = {}
+    for p in paper.get("openPositions") or []:
+        open_map[p["pair"]] = p
+
+    all_valued = True
+    total_val_mtm = 0.0
+    total_exit_cost = 0.0
+    total_basis = 0.0
+    pair_values: dict[str, float] = {}
+    pair_basis: dict[str, float] = {}
+    pair_unr: dict[str, float | None] = {}
+
+    for pair in ("BTC/USDT", "ETH/USDT", "SOL/USDT"):
+        pos = open_map.get(pair)
+        if not pos:
+            pair_values[pair] = 0.0
+            pair_basis[pair] = 0.0
+            pair_unr[pair] = 0.0
+            continue
+        qty = float(pos["quantity"])
+        entry = float(pos["avgEntryPrice"])
+        basis = qty * entry
+        pair_basis[pair] = basis
+        total_basis += basis
+        mark_raw = raw_prices.get(pair)
+        try:
+            mark = float(mark_raw) if mark_raw is not None else 0.0
+        except (TypeError, ValueError):
+            mark = 0.0
+        if mark > 0.0:
+            mv = qty * mark
+            entry_cost = basis * cost_rate
+            exit_cost = mv * cost_rate
+            pair_values[pair] = mv
+            pair_unr[pair] = (mark - entry) * qty - entry_cost - exit_cost
+            total_val_mtm += mv
+            total_exit_cost += exit_cost
+        else:
+            all_valued = False
+            pair_values[pair] = basis
+            pair_unr[pair] = None
+
+    has_open = len(open_map) > 0
+    if has_open and all_valued:
+        equity_base = max(cash + total_val_mtm - total_exit_cost, 1e-9)
+        total_exposure = total_val_mtm
+        valuation_source = "MARK_TO_MARKET"
+    elif has_open:
+        equity_base = max(cash + total_basis, 1e-9)
+        total_exposure = total_basis
+        valuation_source = "COST_BASIS"
+    else:
+        equity_base = max(cash, 1e-9)
+        total_exposure = 0.0
+        valuation_source = "CASH_ONLY"
+
+    flags: list[str] = []
+    if has_open and not all_valued:
+        flags.append("UNVALUED_POSITIONS")
+
+    pair_items: list[dict[str, Any]] = []
+    near_pair_threshold = max_pair_pct * 0.80  # 20% when cap is 25%
+    for pair in ("BTC/USDT", "ETH/USDT", "SOL/USDT"):
+        val = pair_values[pair] if (has_open and all_valued) else pair_basis[pair]
+        exp_pct = (val / equity_base) * 100.0
+        headroom = max(0.0, equity_base * max_pair_pct - val)
+        if val <= 1e-9:
+            status = "NO_POSITION"
+        elif val / equity_base > max_pair_pct + 1e-9:
+            status = "OVER_CAP"
+            if "PAIR_CAP_EXCEEDED" not in flags:
+                flags.append("PAIR_CAP_EXCEEDED")
+        elif val / equity_base >= near_pair_threshold - 1e-9:
+            status = "NEAR_CAP"
+            if "PAIR_CAP_NEAR" not in flags:
+                flags.append("PAIR_CAP_NEAR")
+        else:
+            status = "OK"
+
+        unr = pair_unr[pair]
+        pair_items.append(
+            {
+                "pair": pair,
+                "valueUsdt": round(val, 2),
+                "exposurePct": round(exp_pct, 1),
+                "headroomUsdt": round(headroom, 2),
+                "netUnrealizedPnl": round(unr, 2) if unr is not None else None,
+                "status": status,
+            }
+        )
+
+    total_exp_pct = (total_exposure / equity_base) * 100.0
+    total_headroom = max(0.0, equity_base * max_total_pct - total_exposure)
+    if total_exposure / equity_base > max_total_pct + 1e-9:
+        flags.append("TOTAL_CAP_EXCEEDED")
+    elif total_exposure / equity_base >= max_total_pct * 0.80 - 1e-9:
+        flags.append("TOTAL_CAP_NEAR")
+
+    return json.dumps(
+        {
+            "hasAccount": True,
+            "valuationSource": valuation_source,
+            "equityBaseUsdt": round(equity_base, 2),
+            "availableCashUsdt": round(cash, 2),
+            "totalExposureUsdt": round(total_exposure, 2),
+            "totalExposurePct": round(total_exp_pct, 1),
+            "remainingTotalBudgetUsdt": round(total_headroom, 2),
+            "maxPairPct": round(max_pair_pct * 100.0, 1),
+            "maxTotalPct": round(max_total_pct * 100.0, 1),
+            "totalCostsUsdt": round(total_costs, 2),
+            "costDragPct": round(cost_drag_pct, 3),
+            "flags": flags,
+            "pairs": pair_items,
+        },
+        ensure_ascii=False,
+    )
+
+
+def get_paper_pair_journal(base_dir: str, pair: str = "BTC/USDT") -> str:
+    """Resumen de diario PAPER filtrado por par (solo lectura): posición abierta, win rate, mejor/peor cierre y últimos fills."""
+    if pair not in ALLOWED_PAIRS:
+        return json.dumps({"hasAccount": False, "pair": pair, "error": "Par no permitido."}, ensure_ascii=False)
+
+    conn = _open_db(base_dir, "paper")
+    try:
+        acc = conn.execute("SELECT id FROM paper_accounts LIMIT 1").fetchone()
+        if not acc:
+            return json.dumps({"hasAccount": False, "pair": pair}, ensure_ascii=False)
+        acc_id = acc[0]
+
+        open_row = conn.execute(
+            """SELECT quantity, avg_entry_price, realized_pnl
+               FROM paper_positions
+               WHERE account_id = ? AND pair = ? AND status = 'open'
+               LIMIT 1""",
+            (acc_id, pair),
+        ).fetchone()
+
+        closed_rows = conn.execute(
+            """SELECT realized_pnl FROM paper_positions
+               WHERE account_id = ? AND pair = ? AND status = 'closed'""",
+            (acc_id, pair),
+        ).fetchall()
+
+        closed_pnls = [float(r[0]) for r in closed_rows]
+        wins = sum(1 for v in closed_pnls if v > 0.0)
+        win_rate = round((wins / len(closed_pnls)) * 100.0, 1) if closed_pnls else 0.0
+        realized_total = sum(closed_pnls) + (float(open_row[2]) if open_row else 0.0)
+
+        fill_rows = conn.execute(
+            """SELECT side, quantity, fill_price, gross_notional, fee, slippage_cost, executed_at
+               FROM paper_fills
+               WHERE account_id = ? AND pair = ?
+               ORDER BY executed_at DESC, id DESC""",
+            (acc_id, pair),
+        ).fetchall()
+
+        buy_count = sum(1 for r in fill_rows if r[0] == "buy")
+        sell_count = sum(1 for r in fill_rows if r[0] == "sell")
+        total_costs = sum(float(r[4]) + float(r[5]) for r in fill_rows)
+        last_fills = [
+            {
+                "side": r[0],
+                "quantity": round(float(r[1]), 6),
+                "fillPrice": round(float(r[2]), 4),
+                "grossNotional": round(float(r[3]), 2),
+                "executedAt": r[6],
+            }
+            for r in fill_rows[:3]
+        ]
+
+        return json.dumps(
+            {
+                "hasAccount": True,
+                "pair": pair,
+                "hasOpenPosition": open_row is not None,
+                "openQuantity": round(float(open_row[0]), 6) if open_row else 0.0,
+                "openAvgEntry": round(float(open_row[1]), 4) if open_row else 0.0,
+                "fillsCount": len(fill_rows),
+                "buyCount": buy_count,
+                "sellCount": sell_count,
+                "closedTrades": len(closed_pnls),
+                "winCount": wins,
+                "winRatePct": win_rate,
+                "realizedPnl": round(realized_total, 2),
+                "totalCosts": round(total_costs, 2),
+                "bestTradePnl": round(max(closed_pnls), 2) if closed_pnls else 0.0,
+                "worstTradePnl": round(min(closed_pnls), 2) if closed_pnls else 0.0,
+                "lastFills": last_fills,
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        conn.close()
+
+
+def dedupe_append_price_alerts(
+    existing_json: str,
+    candidates_json: str,
+    max_active: int = 20,
+) -> str:
+    """Agrega alertas locales válidas evitando duplicados activos (mismo par, dirección y precio ≈) y respetando tope."""
+    try:
+        existing_raw = json.loads(existing_json) if existing_json else []
+    except Exception:
+        existing_raw = []
+    if not isinstance(existing_raw, list):
+        existing_raw = []
+
+    try:
+        candidates_raw = json.loads(candidates_json) if candidates_json else []
+    except Exception:
+        candidates_raw = []
+    if not isinstance(candidates_raw, list):
+        candidates_raw = []
+
+    now = _now_iso()
+    alerts: list[dict[str, Any]] = []
+    active_keys: set[tuple[str, str, float]] = set()
+    active_count = 0
+
+    for item in existing_raw:
+        if not isinstance(item, dict):
+            continue
+        pair = str(item.get("pair", ""))
+        direction = str(item.get("direction", "")).lower()
+        try:
+            target = round(float(item.get("target", 0.0)), 6)
+        except (TypeError, ValueError):
+            continue
+        if pair not in ALLOWED_PAIRS or direction not in ("above", "below") or target <= 0.0:
+            continue
+        triggered = bool(item.get("triggered", False))
+        entry = {
+            "id": str(item.get("id") or _make_id("alr")),
+            "pair": pair,
+            "direction": direction,
+            "target": target,
+            "triggered": triggered,
+            "triggeredPrice": item.get("triggeredPrice"),
+            "triggeredAt": item.get("triggeredAt"),
+            "createdAt": str(item.get("createdAt") or now),
+        }
+        alerts.append(entry)
+        if not triggered:
+            active_count += 1
+            active_keys.add((pair, direction, round(target, 4)))
+
+    added = 0
+    skipped_dup = 0
+    skipped_cap = 0
+    skipped_invalid = 0
+
+    for cand in candidates_raw:
+        if not isinstance(cand, dict):
+            skipped_invalid += 1
+            continue
+        pair = str(cand.get("pair", ""))
+        direction = str(cand.get("direction", "")).lower()
+        try:
+            target = round(float(cand.get("target", 0.0)), 6)
+        except (TypeError, ValueError):
+            skipped_invalid += 1
+            continue
+        if pair not in ALLOWED_PAIRS or direction not in ("above", "below") or target <= 0.0:
+            skipped_invalid += 1
+            continue
+        key = (pair, direction, round(target, 4))
+        if key in active_keys:
+            skipped_dup += 1
+            continue
+        if active_count >= max_active:
+            skipped_cap += 1
+            continue
+        alerts.append(
+            {
+                "id": _make_id("alr"),
+                "pair": pair,
+                "direction": direction,
+                "target": target,
+                "triggered": False,
+                "triggeredPrice": None,
+                "triggeredAt": None,
+                "createdAt": now,
+            }
+        )
+        active_keys.add(key)
+        active_count += 1
+        added += 1
+
+    return json.dumps(
+        {
+            "addedCount": added,
+            "skippedDuplicates": skipped_dup,
+            "skippedCap": skipped_cap,
+            "skippedInvalid": skipped_invalid,
+            "activeCount": active_count,
+            "maxActive": max_active,
+            "alerts": alerts,
+        },
+        ensure_ascii=False,
+    )
+
+
+
+
+
 
 
 
