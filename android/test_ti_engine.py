@@ -1109,6 +1109,41 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertEqual(res["pairs"][2]["pair"], "ETH/USDT")
             self.assertFalse(res["pairs"][2]["available"])
 
+    def test_evaluate_price_alerts_validation_and_single_shot(self):
+        alerts = [
+            {"id": "a1", "pair": "BTC/USDT", "direction": "above", "target": 95000.0, "triggered": False},
+            {"id": "a2", "pair": "ETH/USDT", "direction": "below", "target": 3000.0, "triggered": False},
+            {"id": "a3", "pair": "SOL/USDT", "direction": "above", "target": 250.0, "triggered": False},
+            {"id": "bad1", "pair": "DOGE/USDT", "direction": "above", "target": 1.0, "triggered": False},
+            {"id": "bad2", "pair": "BTC/USDT", "direction": "sideways", "target": 100.0, "triggered": False},
+            {"id": "bad3", "pair": "BTC/USDT", "direction": "below", "target": -5.0, "triggered": False},
+        ]
+        prices = {"BTC/USDT": 95500.0, "ETH/USDT": 3100.0, "SOL/USDT": 200.0}
+
+        first = json.loads(ti_engine.evaluate_price_alerts(json.dumps(alerts), json.dumps(prices)))
+        self.assertEqual(first["decision"], "WAIT")
+        self.assertEqual(first["execution"], "NOT_AUTHORIZED")
+        self.assertEqual(len(first["alerts"]), 3)  # Invalid alerts stripped
+        self.assertEqual(first["activeCount"], 2)
+        self.assertEqual(first["triggeredCount"], 1)
+        self.assertEqual(len(first["newlyTriggered"]), 1)
+        self.assertEqual(first["newlyTriggered"][0]["id"], "a1")
+        self.assertEqual(first["newlyTriggered"][0]["triggeredPrice"], 95500.0)
+
+        # Second evaluation with same price must NOT re-trigger a1 (single shot anti-spam)
+        second = json.loads(ti_engine.evaluate_price_alerts(json.dumps(first["alerts"]), json.dumps(prices)))
+        self.assertEqual(len(second["newlyTriggered"]), 0)
+        self.assertEqual(second["triggeredCount"], 1)
+        self.assertEqual(second["activeCount"], 2)
+
+        # ETH drops below 3000 -> fires once
+        prices_drop = {"BTC/USDT": 96000.0, "ETH/USDT": 2950.0}
+        third = json.loads(ti_engine.evaluate_price_alerts(json.dumps(second["alerts"]), json.dumps(prices_drop)))
+        self.assertEqual(len(third["newlyTriggered"]), 1)
+        self.assertEqual(third["newlyTriggered"][0]["id"], "a2")
+        self.assertEqual(third["triggeredCount"], 2)
+        self.assertEqual(third["activeCount"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

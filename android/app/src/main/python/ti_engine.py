@@ -2700,6 +2700,88 @@ def run_multipair_walk_forward_suite(base_dir: str, interval: str = "1h") -> str
     )
 
 
+def evaluate_price_alerts(alerts_json: str, prices_json: str) -> str:
+    """Evalúa alertas locales de precio (disparo único anti-spam) usando solo cotizaciones públicas recibidas."""
+    try:
+        raw_alerts = json.loads(alerts_json) if alerts_json else []
+    except Exception:
+        raw_alerts = []
+    if not isinstance(raw_alerts, list):
+        raw_alerts = []
+
+    try:
+        raw_prices = json.loads(prices_json) if prices_json else {}
+    except Exception:
+        raw_prices = {}
+    if not isinstance(raw_prices, dict):
+        raw_prices = {}
+
+    now = _now_iso()
+    updated: list[dict[str, Any]] = []
+    newly_triggered: list[dict[str, Any]] = []
+    active_count = 0
+    triggered_count = 0
+
+    for item in raw_alerts:
+        if not isinstance(item, dict):
+            continue
+        pair = str(item.get("pair", ""))
+        direction = str(item.get("direction", "")).lower()
+        try:
+            target = float(item.get("target", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if pair not in ALLOWED_PAIRS or direction not in ("above", "below") or target <= 0.0:
+            continue
+
+        triggered = bool(item.get("triggered", False))
+        entry: dict[str, Any] = {
+            "id": str(item.get("id") or _make_id("alr")),
+            "pair": pair,
+            "direction": direction,
+            "target": round(target, 6),
+            "triggered": triggered,
+            "triggeredPrice": item.get("triggeredPrice"),
+            "triggeredAt": item.get("triggeredAt"),
+            "createdAt": str(item.get("createdAt") or now),
+        }
+
+        if not triggered and pair in raw_prices:
+            try:
+                live_price = float(raw_prices[pair])
+            except (TypeError, ValueError):
+                live_price = 0.0
+            if live_price > 0.0:
+                hit = (direction == "above" and live_price >= target) or (
+                    direction == "below" and live_price <= target
+                )
+                if hit:
+                    entry["triggered"] = True
+                    entry["triggeredPrice"] = round(live_price, 6)
+                    entry["triggeredAt"] = now
+                    newly_triggered.append(entry)
+
+        if entry["triggered"]:
+            triggered_count += 1
+        else:
+            active_count += 1
+        updated.append(entry)
+
+    return json.dumps(
+        {
+            "checkedAt": now,
+            "activeCount": active_count,
+            "triggeredCount": triggered_count,
+            "newlyTriggered": newly_triggered,
+            "alerts": updated,
+            "decision": "WAIT",
+            "execution": "NOT_AUTHORIZED",
+        },
+        ensure_ascii=False,
+    )
+
+
+
 
 
 
