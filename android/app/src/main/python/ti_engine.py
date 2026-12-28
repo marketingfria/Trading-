@@ -2592,5 +2592,114 @@ def get_app_health_checklist(base_dir: str, backup_dir: str) -> str:
     )
 
 
+def run_multipair_walk_forward_suite(base_dir: str, interval: str = "1h") -> str:
+    """Evalúa la suite de 3 estrategias sobre BTC/USDT, ETH/USDT y SOL/USDT con ranking exclusivo por OOS y Holdout bloqueado."""
+    if interval not in ("1h", "4h"):
+        return json.dumps(
+            {
+                "available": False,
+                "interval": interval,
+                "error": "Usa temporalidad 1h o 4h.",
+                "rankingBasis": "out_of_sample_only",
+                "holdoutLocked": True,
+                "decision": "WAIT",
+                "execution": "NOT_AUTHORIZED",
+                "pairs": [],
+            },
+            ensure_ascii=False,
+        )
+
+    results: list[dict[str, Any]] = []
+    available_count = 0
+
+    for pair in ("BTC/USDT", "ETH/USDT", "SOL/USDT"):
+        try:
+            raw = json.loads(run_strategy_suite_evaluation(base_dir, pair, interval))
+        except Exception as exc:
+            raw = {"available": False, "error": f"Error ({type(exc).__name__})"}
+
+        if not raw.get("available"):
+            results.append(
+                {
+                    "pair": pair,
+                    "available": False,
+                    "interval": interval,
+                    "error": raw.get("error", "No disponible."),
+                    "holdoutLocked": True,
+                    "decision": "WAIT",
+                    "execution": "NOT_AUTHORIZED",
+                }
+            )
+            continue
+
+        suite = raw.get("suite") or {}
+        strats = suite.get("strategies") or []
+        best = strats[0] if strats else None
+        oos = ((best or {}).get("splits") or {}).get("out_of_sample") or {}
+        ho = ((best or {}).get("splits") or {}).get("holdout") or {}
+        available_count += 1
+        results.append(
+            {
+                "pair": pair,
+                "available": True,
+                "interval": interval,
+                "closedCount": int(raw.get("closedCount", 0)),
+                "gaps": int(raw.get("gaps", 0)),
+                "bestStrategyId": (best or {}).get("strategyId"),
+                "bestStrategyName": (best or {}).get("name"),
+                "verdict": (best or {}).get("verdict", "RECHAZADA"),
+                "oosTrades": int(oos.get("trades", 0)),
+                "oosNetPct": float(oos.get("netReturnPct", 0.0)),
+                "oosBuyHoldPct": float(oos.get("buyHoldReturnPct", 0.0)),
+                "oosAlphaPct": float(oos.get("alphaVsHoldPct", 0.0)),
+                "oosProfitFactor": float(oos.get("profitFactor", 0.0)),
+                "oosDrawdownPct": float(oos.get("maxDrawdownPct", 0.0)),
+                "hoNetPct": float(ho.get("netReturnPct", 0.0)),
+                "holdoutLocked": True,
+                "decision": "WAIT",
+                "execution": "NOT_AUTHORIZED",
+            }
+        )
+
+    available_items = [item for item in results if item.get("available")]
+    unavailable_items = [item for item in results if not item.get("available")]
+    available_items.sort(
+        key=lambda item: (
+            1 if (item["oosNetPct"] > 0 and item["oosProfitFactor"] >= 1.1) else 0,
+            item["oosNetPct"],
+            item["oosProfitFactor"],
+            -item["oosDrawdownPct"],
+        ),
+        reverse=True,
+    )
+    ranked = available_items + unavailable_items
+
+    if available_count > 0:
+        top = available_items[0]
+        _log_backup_audit(
+            base_dir,
+            "info",
+            f"Comparativa Walk-Forward 3 pares ({interval})",
+            f"{available_count}/3 pares · líder OOS {top['pair']} ({top['bestStrategyId']} {top['oosNetPct']}%)",
+        )
+
+    return json.dumps(
+        {
+            "available": available_count > 0,
+            "checkedAt": _now_iso(),
+            "interval": interval,
+            "availableCount": available_count,
+            "totalPairs": 3,
+            "rankingBasis": "out_of_sample_only",
+            "holdoutLocked": True,
+            "decision": "WAIT",
+            "execution": "NOT_AUTHORIZED",
+            "pairs": ranked,
+        },
+        ensure_ascii=False,
+    )
+
+
+
 
 

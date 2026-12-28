@@ -40,6 +40,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var marketBtn: Button
     private lateinit var scanBtn: Button
     private lateinit var evalBtn: Button
+    private lateinit var evalAllBtn: Button
+    private lateinit var multipairEvalText: TextView
     private lateinit var buyPaperBtn: Button
     private lateinit var sellPaperBtn: Button
     private lateinit var copyReportBtn: Button
@@ -70,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private var showRiskLevelsOnChart: Boolean = true
     private var lastLiveAnalysisReport: String = "Sin análisis en vivo ejecutado aún."
     private var lastScannerReport: String = "Sin escaneo de 3 pares ejecutado aún."
+    private var lastMultipairEvalReport: String = "Sin comparativa Walk-Forward de 3 pares aún."
 
     private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
 
@@ -172,6 +175,15 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#334155"))
             setLineSpacing(6f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
+        multipairEvalText = TextView(this).apply {
+            text = "COMPARATIVA 3 PARES (OOS) · Pulsa 'Comparar 3 pares' para rankear BTC, ETH y SOL."
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#4C1D95"))
+            setLineSpacing(5f, 1.0f)
             setTextIsSelectable(true)
         }
 
@@ -362,6 +374,7 @@ class MainActivity : AppCompatActivity() {
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
         scanBtn = makeButton("Escanear 3 pares (BTC · ETH · SOL)", "#0369A1") { runMultiPairScan() }
         evalBtn = makeButton("Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)", "#6D28D9") { runWalkForwardEval() }
+        evalAllBtn = makeButton("Comparar 3 pares (BTC · ETH · SOL · $selectedEvalTf)", "#4C1D95") { runMultipairWalkForwardEval() }
         val createPaperBtn = makeButton("Crear cartera PAPER (10.000 USDT)", "#059669") { createVirtualAccount() }
         buyPaperBtn = makeButton("Simular compra ${selectedBuyUsdt.toInt()} USDT ($selectedPair)", "#334155") { simulatePaperBuy() }
         sellPaperBtn = makeButton("Simular venta total ($selectedPair)", "#B91C1C") { simulatePaperSell() }
@@ -456,7 +469,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeCollapsibleSection("Escáner rápido (BTC · ETH · SOL)", listOf(scannerText, scanBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         val copyEvCsvBtn = makeButton("Copiar evidencias CSV", "#5B21B6") { copyEvidenceCsv() }
-        root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, evalTfRow, evalBtn, copyEvCsvBtn), initiallyExpanded = false))
+        root.addView(makeCollapsibleSection("Evidencias Walk-Forward (IS / OOS / Holdout)", listOf(evidenceText, multipairEvalText, evalTfRow, evalBtn, evalAllBtn, copyEvCsvBtn), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Respaldo local SHA-256", listOf(backupText, backupRow), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
@@ -584,6 +597,7 @@ class MainActivity : AppCompatActivity() {
         savePrefs()
         refreshEvalTfButtons()
         evalBtn.text = "Evaluar 3 estrategias ($selectedPair · $selectedEvalTf)"
+        evalAllBtn.text = "Comparar 3 pares (BTC · ETH · SOL · $selectedEvalTf)"
     }
 
     private fun refreshEvalTfButtons() {
@@ -1435,6 +1449,7 @@ class MainActivity : AppCompatActivity() {
         val pair = selectedPair
         val liveSnapshot = lastLiveAnalysisReport
         val scannerSnapshot = lastScannerReport
+        val multipairSnapshot = lastMultipairEvalReport
         Thread {
             try {
                 val pyReport = ensurePython().getModule("ti_engine")
@@ -1450,6 +1465,9 @@ class MainActivity : AppCompatActivity() {
                     append("\n\n")
                     append("[ESCÁNER 3 PARES]\n")
                     append(scannerSnapshot)
+                    append("\n\n")
+                    append("[WALK-FORWARD 3 PARES]\n")
+                    append(multipairSnapshot)
                     append("\n\n")
                 }
                 val fullText = deviceInfo + pyReport
@@ -1595,6 +1613,55 @@ class MainActivity : AppCompatActivity() {
                         "Error exportando evidencias CSV: ${err.message}",
                         Toast.LENGTH_LONG,
                     ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun runMultipairWalkForwardEval() {
+        val evalTf = selectedEvalTf
+        runOnUiThread {
+            evalAllBtn.isEnabled = false
+            multipairEvalText.text = "Comparando BTC, ETH y SOL ($evalTf · 500 velas c/u)..."
+        }
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
+                val res = JSONObject(mod.callAttr("run_multipair_walk_forward_suite", dbDir, evalTf).toString())
+                val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
+                val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
+                val lines = StringBuilder()
+                lines.append("COMPARATIVA OOS 3 PARES ($evalTf · Holdout bloqueado)\n")
+                lines.append("Disponibles: ${res.optInt("availableCount")}/${res.optInt("totalPairs")} · Decisión: ${res.optString("decision")}\n")
+                val pairs = res.optJSONArray("pairs")
+                if (pairs != null) {
+                    for (i in 0 until pairs.length()) {
+                        val p = pairs.getJSONObject(i)
+                        if (!p.optBoolean("available")) {
+                            lines.append("${i + 1}. ${p.optString("pair")}: ERROR (${p.optString("error")})\n")
+                        } else {
+                            lines.append(
+                                "${i + 1}. ${p.optString("pair")} · ${p.optString("bestStrategyId")} · ${p.optString("verdict")}\n" +
+                                    "   OOS ${p.optDouble("oosNetPct")}% (BH ${p.optDouble("oosBuyHoldPct")}% · α ${p.optDouble("oosAlphaPct")}%) · PF ${p.optDouble("oosProfitFactor")} · DD ${p.optDouble("oosDrawdownPct")}%\n"
+                            )
+                        }
+                    }
+                }
+                val textOut = lines.toString().trim()
+                lastMultipairEvalReport = textOut
+                runOnUiThread {
+                    evalAllBtn.isEnabled = true
+                    multipairEvalText.text = textOut
+                    renderEvidenceSummary(ev)
+                    renderAuditSummary(aud)
+                }
+            } catch (err: Exception) {
+                val msg = "Error comparando 3 pares: ${err.message}"
+                lastMultipairEvalReport = msg
+                runOnUiThread {
+                    evalAllBtn.isEnabled = true
+                    multipairEvalText.text = msg
                 }
             }
         }.start()

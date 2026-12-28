@@ -1021,6 +1021,94 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertEqual(after["activeJobs"], 1)
             self.assertEqual(after["pausedJobs"], 1)
 
+    def test_multipair_walk_forward_ranking_and_partial_failure(self):
+        from unittest.mock import patch
+
+        def fake_suite(_base_dir, pair, interval):
+            if pair == "ETH/USDT":
+                return json.dumps({"available": False, "error": "Timeout simulado"})
+            if pair == "BTC/USDT":
+                return json.dumps(
+                    {
+                        "available": True,
+                        "pair": pair,
+                        "interval": interval,
+                        "closedCount": 499,
+                        "gaps": 0,
+                        "suite": {
+                            "strategies": [
+                                {
+                                    "strategyId": "ema-cross-9-21",
+                                    "name": "Cruce EMA 9/21",
+                                    "verdict": "RECHAZADA",
+                                    "splits": {
+                                        "out_of_sample": {
+                                            "trades": 6,
+                                            "netReturnPct": -1.2,
+                                            "buyHoldReturnPct": 0.5,
+                                            "alphaVsHoldPct": -1.7,
+                                            "profitFactor": 0.85,
+                                            "maxDrawdownPct": 4.2,
+                                        },
+                                        "holdout": {"netReturnPct": 25.0},
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                )
+            return json.dumps(
+                {
+                    "available": True,
+                    "pair": pair,
+                    "interval": interval,
+                    "closedCount": 499,
+                    "gaps": 0,
+                    "suite": {
+                        "strategies": [
+                            {
+                                "strategyId": "rsi-mean-reversion-14",
+                                "name": "Reversión RSI 14 (30/55)",
+                                "verdict": "CANDIDATA_PAPER",
+                                "splits": {
+                                    "out_of_sample": {
+                                        "trades": 8,
+                                        "netReturnPct": 3.4,
+                                        "buyHoldReturnPct": 1.1,
+                                        "alphaVsHoldPct": 2.3,
+                                        "profitFactor": 1.45,
+                                        "maxDrawdownPct": 2.1,
+                                    },
+                                    "holdout": {"netReturnPct": -9.0},
+                                },
+                            }
+                        ]
+                    },
+                }
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            bad = json.loads(ti_engine.run_multipair_walk_forward_suite(tmp, "5m"))
+            self.assertFalse(bad["available"])
+            self.assertTrue(bad["holdoutLocked"])
+
+            with patch("ti_engine.run_strategy_suite_evaluation", side_effect=fake_suite):
+                res = json.loads(ti_engine.run_multipair_walk_forward_suite(tmp, "1h"))
+
+            self.assertTrue(res["available"])
+            self.assertEqual(res["availableCount"], 2)
+            self.assertEqual(res["totalPairs"], 3)
+            self.assertEqual(res["rankingBasis"], "out_of_sample_only")
+            self.assertTrue(res["holdoutLocked"])
+            self.assertEqual(res["decision"], "WAIT")
+            self.assertEqual(res["execution"], "NOT_AUTHORIZED")
+            # Ranked strictly by OOS (SOL beats BTC even though BTC has higher Holdout!)
+            self.assertEqual(res["pairs"][0]["pair"], "SOL/USDT")
+            self.assertEqual(res["pairs"][1]["pair"], "BTC/USDT")
+            self.assertEqual(res["pairs"][2]["pair"], "ETH/USDT")
+            self.assertFalse(res["pairs"][2]["available"])
+
 
 if __name__ == "__main__":
     unittest.main()
