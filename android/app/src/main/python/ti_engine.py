@@ -591,6 +591,109 @@ def get_paper_history(base_dir: str, limit: int = 10) -> str:
                     }
                     for r in rows
                 ],
+                "stats": json.loads(get_paper_performance_stats(base_dir)),
+            },
+            ensure_ascii=False,
+        )
+    finally:
+        conn.close()
+
+
+def get_paper_performance_stats(base_dir: str) -> str:
+    """Calcula métricas reales de operaciones cerradas PAPER (sin modificar paper.db)."""
+    conn = _open_db(base_dir, "paper")
+    try:
+        acc = conn.execute(
+            "SELECT id, initial_balance, virtual_deposits FROM paper_accounts LIMIT 1"
+        ).fetchone()
+        if not acc:
+            return json.dumps(
+                {
+                    "hasAccount": False,
+                    "closedTrades": 0,
+                    "wins": 0,
+                    "losses": 0,
+                    "breakeven": 0,
+                    "winRatePct": 0.0,
+                    "profitFactor": 0.0,
+                    "expectancyUsdt": 0.0,
+                    "avgWinUsdt": 0.0,
+                    "avgLossUsdt": 0.0,
+                    "bestTradeUsdt": 0.0,
+                    "worstTradeUsdt": 0.0,
+                    "maxConsecutiveLosses": 0,
+                    "totalFeesUsdt": 0.0,
+                    "totalSlippageUsdt": 0.0,
+                    "totalCostsUsdt": 0.0,
+                    "netRealizedPnlUsdt": 0.0,
+                    "netReturnPct": 0.0,
+                },
+                ensure_ascii=False,
+            )
+
+        acc_id, initial_bal, deposits = acc
+        closed_rows = conn.execute(
+            """SELECT realized_pnl FROM paper_positions
+               WHERE account_id = ? AND status = 'closed'
+               ORDER BY closed_at ASC, id ASC""",
+            (acc_id,),
+        ).fetchall()
+        fee_slip = conn.execute(
+            """SELECT COALESCE(SUM(fee), 0), COALESCE(SUM(slippage_cost), 0)
+               FROM paper_fills WHERE account_id = ?""",
+            (acc_id,),
+        ).fetchone()
+        total_fees = float(fee_slip[0])
+        total_slip = float(fee_slip[1])
+        total_costs = total_fees + total_slip
+
+        pnls = [float(r[0]) for r in closed_rows]
+        n = len(pnls)
+        wins_list = [x for x in pnls if x > 1e-9]
+        losses_list = [x for x in pnls if x < -1e-9]
+        breakeven = n - len(wins_list) - len(losses_list)
+
+        pos_sum = sum(wins_list)
+        neg_sum = abs(sum(losses_list))
+        if neg_sum > 0:
+            pf = round(pos_sum / neg_sum, 3)
+        elif pos_sum > 0:
+            pf = 99.0
+        else:
+            pf = 0.0
+
+        max_streak = 0
+        cur_streak = 0
+        for x in pnls:
+            if x < -1e-9:
+                cur_streak += 1
+                if cur_streak > max_streak:
+                    max_streak = cur_streak
+            else:
+                cur_streak = 0
+
+        net_pnl = sum(pnls)
+        base_capital = max(float(initial_bal) + float(deposits), 1e-9)
+        return json.dumps(
+            {
+                "hasAccount": True,
+                "closedTrades": n,
+                "wins": len(wins_list),
+                "losses": len(losses_list),
+                "breakeven": breakeven,
+                "winRatePct": round((len(wins_list) / n) * 100.0, 1) if n > 0 else 0.0,
+                "profitFactor": pf,
+                "expectancyUsdt": round(net_pnl / n, 4) if n > 0 else 0.0,
+                "avgWinUsdt": round(pos_sum / len(wins_list), 4) if wins_list else 0.0,
+                "avgLossUsdt": round(sum(losses_list) / len(losses_list), 4) if losses_list else 0.0,
+                "bestTradeUsdt": round(max(pnls), 4) if pnls else 0.0,
+                "worstTradeUsdt": round(min(pnls), 4) if pnls else 0.0,
+                "maxConsecutiveLosses": max_streak,
+                "totalFeesUsdt": round(total_fees, 4),
+                "totalSlippageUsdt": round(total_slip, 4),
+                "totalCostsUsdt": round(total_costs, 4),
+                "netRealizedPnlUsdt": round(net_pnl, 4),
+                "netReturnPct": round((net_pnl / base_capital) * 100.0, 3),
             },
             ensure_ascii=False,
         )
@@ -1249,6 +1352,14 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
             f"- Ecuación contable: {'CUADRADA' if eq['balanced'] else 'ERROR'} (dif {eq['difference']})"
         )
         hist = json.loads(get_paper_history(base_dir, 5))
+        st_p = hist.get("stats") or {}
+        if st_p.get("closedTrades", 0) > 0:
+            lines.append(
+                f"- Rendimiento cerrado ({st_p['closedTrades']} ops): acierto {st_p['winRatePct']}% ({st_p['wins']}G/{st_p['losses']}P) | PF {st_p['profitFactor']} | exp {st_p['expectancyUsdt']} USDT | racha neg {st_p['maxConsecutiveLosses']}"
+            )
+            lines.append(
+                f"- Desglose costes: comisiones {st_p['totalFeesUsdt']} USDT | deslizamiento {st_p['totalSlippageUsdt']} USDT"
+            )
         if hist["fills"]:
             lines.append("- Últimos fills:")
             for fl in hist["fills"]:

@@ -638,6 +638,48 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertIn("[SELL]", report)
             self.assertIn("[BUY]", report)
 
+    def test_paper_performance_stats_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            empty = json.loads(ti_engine.get_paper_performance_stats(tmp))
+            self.assertFalse(empty["hasAccount"])
+            self.assertEqual(empty["closedTrades"], 0)
+
+            ti_engine.create_paper_account(tmp, "StatsTest", 10000.0)
+            # Trade 1: WIN (+10% price move)
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0)
+            ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0)
+            # Trade 2: LOSS (-10% price move)
+            ti_engine.execute_paper_buy_cycle(tmp, "ETH/USDT", 500.0, 3000.0)
+            ti_engine.execute_paper_sell_cycle(tmp, "ETH/USDT", 2700.0)
+
+            stats = json.loads(ti_engine.get_paper_performance_stats(tmp))
+            self.assertTrue(stats["hasAccount"])
+            self.assertEqual(stats["closedTrades"], 2)
+            self.assertEqual(stats["wins"], 1)
+            self.assertEqual(stats["losses"], 1)
+            self.assertEqual(stats["winRatePct"], 50.0)
+            self.assertEqual(stats["maxConsecutiveLosses"], 1)
+            self.assertGreater(stats["totalFeesUsdt"], 0.0)
+            self.assertGreater(stats["totalSlippageUsdt"], 0.0)
+            self.assertAlmostEqual(
+                stats["totalCostsUsdt"],
+                stats["totalFeesUsdt"] + stats["totalSlippageUsdt"],
+                places=3,
+            )
+            self.assertGreater(stats["bestTradeUsdt"], 0.0)
+            self.assertLess(stats["worstTradeUsdt"], 0.0)
+
+            paper = json.loads(ti_engine.get_paper_summary(tmp))
+            self.assertAlmostEqual(stats["netRealizedPnlUsdt"], paper["realizedPnlTotal"], places=3)
+
+            hist = json.loads(ti_engine.get_paper_history(tmp, 10))
+            self.assertEqual(hist["stats"]["closedTrades"], 2)
+
+            report = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+            self.assertIn("- Rendimiento cerrado (2 ops):", report)
+            self.assertIn("Desglose costes:", report)
+
 
 if __name__ == "__main__":
     unittest.main()

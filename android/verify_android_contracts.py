@@ -166,6 +166,20 @@ def check_gradle() -> list[str]:
         errors.append("minSdk debe mantenerse en 26.")
     if 'version = "3.11"' not in text:
         errors.append("Chaquopy Python debe mantenerse en 3.11.")
+
+    m_gradle = re.search(r"versionCode\s*=\s*(\d+)", text)
+    if not m_gradle or int(m_gradle.group(1)) <= 0:
+        errors.append("versionCode inválido en android/app/build.gradle.kts.")
+    else:
+        arch_doc = os.path.join(os.path.dirname(ROOT), "docs", "ARQUITECTURA_AGENTES_Y_APP.md")
+        if os.path.exists(arch_doc):
+            with open(arch_doc, "r", encoding="utf-8") as df:
+                doc_text = df.read(600)
+            m_doc = re.search(r"versionCode\s+(\d+)", doc_text)
+            if not m_doc or m_doc.group(1) != m_gradle.group(1):
+                errors.append(
+                    f"versionCode desincronizado entre build.gradle.kts ({m_gradle.group(1)}) y docs/ARQUITECTURA_AGENTES_Y_APP.md."
+                )
     return errors
 
 

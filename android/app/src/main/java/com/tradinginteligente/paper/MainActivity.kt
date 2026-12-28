@@ -842,16 +842,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderHistorySummary(hist: JSONObject) {
         if (!hist.optBoolean("hasAccount")) {
-            historyText.text = "HISTORIAL DE FILLS (paper.db v2)\nSin cuenta virtual creada aún."
+            historyText.text = "HISTORIAL Y MÉTRICAS (paper.db v2)\nSin cuenta virtual creada aún."
             return
+        }
+        val lines = StringBuilder()
+        val stats = hist.optJSONObject("stats")
+        if (stats != null && stats.optInt("closedTrades", 0) > 0) {
+            val closed = stats.optInt("closedTrades", 0)
+            lines.append("RENDIMIENTO CERRADO ($closed ops · neto ${stats.optDouble("netReturnPct", 0.0)}%)\n")
+            lines.append("Acierto: ${stats.optDouble("winRatePct", 0.0)}% (${stats.optInt("wins", 0)}G/${stats.optInt("losses", 0)}P) · PF: ${stats.optDouble("profitFactor", 0.0)}\n")
+            lines.append("Esperanza: ${stats.optDouble("expectancyUsdt", 0.0)} USDT · Racha neg: ${stats.optInt("maxConsecutiveLosses", 0)}\n")
+            lines.append("Costes: com ${stats.optDouble("totalFeesUsdt", 0.0)} + desl ${stats.optDouble("totalSlippageUsdt", 0.0)} USDT\n\n")
         }
         val total = hist.optInt("totalFills", 0)
         val fills = hist.optJSONArray("fills")
         if (fills == null || fills.length() == 0) {
-            historyText.text = "HISTORIAL DE FILLS (paper.db v2)\nSin operaciones simuladas aún."
+            lines.append("ÚLTIMOS FILLS (paper.db v2)\nSin operaciones simuladas aún.")
+            historyText.text = lines.toString().trim()
             return
         }
-        val lines = StringBuilder("ÚLTIMOS FILLS (total: $total)\n")
+        lines.append("ÚLTIMOS FILLS (total: $total)\n")
         for (i in 0 until fills.length()) {
             val f = fills.getJSONObject(i)
             val side = if (f.optString("side") == "buy") "COMPRA" else "VENTA"
