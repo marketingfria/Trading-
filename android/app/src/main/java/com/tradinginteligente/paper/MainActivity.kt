@@ -1229,7 +1229,9 @@ class MainActivity : AppCompatActivity() {
                         return@Thread
                     }
                     runOnUiThread {
-                        paperText.text = "Compra bloqueada:\n$reasonMsg"
+                        val costLine = risk.optString("costSummary", "")
+                        val extra = if (costLine.isNotEmpty()) "\n$costLine" else ""
+                        paperText.text = "Compra bloqueada:\n$reasonMsg$extra"
                     }
                     return@Thread
                 }
@@ -1506,6 +1508,7 @@ class MainActivity : AppCompatActivity() {
         var totalMv = 0.0
         var totalExitCost = 0.0
         var totalUnrealized = 0.0
+        var feeTrapCount = 0
         var missingMark = false
         val posLines = StringBuilder()
 
@@ -1519,13 +1522,19 @@ class MainActivity : AppCompatActivity() {
                 val mv = qty * mark
                 val entryCost = qty * entry * costRate
                 val exitCost = mv * costRate
-                val netUnr = (mark - entry) * qty - entryCost - exitCost
+                val grossUnr = (mark - entry) * qty
+                val netUnr = grossUnr - entryCost - exitCost
+                val inTrap = mark > entry && netUnr <= 0.0
+                if (inTrap) feeTrapCount += 1
                 totalMv += mv
                 totalExitCost += exitCost
                 totalUnrealized += netUnr
                 val sign = if (netUnr >= 0.0) "+" else ""
                 val unrStr = String.format(java.util.Locale.US, "%s%.2f", sign, netUnr)
-                posLines.append("  • $pPair: $qty @ $entry (flotante neto: $unrStr USDT)\n")
+                val trapNote = if (inTrap) {
+                    " · ⚠ TRAMPA COMISIÓN (bruto +${String.format(java.util.Locale.US, "%.2f", grossUnr)})"
+                } else ""
+                posLines.append("  • $pPair: $qty @ $entry (flotante neto: $unrStr USDT$trapNote)\n")
             } else {
                 missingMark = true
                 posLines.append("  • $pPair: $qty @ $entry (analiza $pPair para valorar)\n")
@@ -1537,7 +1546,8 @@ class MainActivity : AppCompatActivity() {
             if (pos.length() > 0 && !missingMark) {
                 val estEquity = cash + totalMv - totalExitCost
                 val sign = if (totalUnrealized >= 0.0) "+" else ""
-                append("Patrimonio est. (tras salida): ${String.format(java.util.Locale.US, "%.2f", estEquity)} USDT (flotante ${sign}${String.format(java.util.Locale.US, "%.2f", totalUnrealized)})\n")
+                val trapSummary = if (feeTrapCount > 0) " · ⚠ $feeTrapCount en trampa comisión" else ""
+                append("Patrimonio est. (tras salida): ${String.format(java.util.Locale.US, "%.2f", estEquity)} USDT (flotante ${sign}${String.format(java.util.Locale.US, "%.2f", totalUnrealized)}$trapSummary)\n")
             }
             append("Costes acumulados: ${paper.optDouble("totalCosts")} USDT · PnL realizado: ${paper.optDouble("realizedPnlTotal")} USDT\n")
             val feeLabel = if (selectedFeeProfile == "standard") "Estándar 0,10% (0,30% ida/vuelta)" else "BNB 0,075% (0,25% ida/vuelta)"

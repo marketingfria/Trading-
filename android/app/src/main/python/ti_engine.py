@@ -789,10 +789,14 @@ def compute_paper_equity_snapshot(base_dir: str, prices_json: str) -> str:
         raw_prices = {}
 
     cost_rate = COMMISSION_RATE + SLIPPAGE_RATE
+    round_trip_cost_pct = round(cost_rate * 2.0 * 100.0, 3)
     cash = float(paper["availableCash"])
     total_mv = 0.0
     total_exit_cost = 0.0
+    total_rt_cost = 0.0
+    total_gross_unrealized = 0.0
     total_net_unrealized = 0.0
+    fee_trap_count = 0
     valued_count = 0
     unvalued_count = 0
     details: list[dict[str, Any]] = []
@@ -803,16 +807,35 @@ def compute_paper_equity_snapshot(base_dir: str, prices_json: str) -> str:
         avg_entry = float(p["avgEntryPrice"])
         raw_price = raw_prices.get(pair)
         mark = float(raw_price) if isinstance(raw_price, (int, float)) and raw_price > 0 else None
+        be_price = avg_entry * (1.0 + cost_rate) / max(1.0 - cost_rate, 1e-9)
         if mark is None:
             unvalued_count += 1
-            details.append({"pair": pair, "quantity": qty, "avgEntryPrice": avg_entry, "markPrice": None, "netUnrealizedPnl": None})
+            details.append(
+                {
+                    "pair": pair,
+                    "quantity": qty,
+                    "avgEntryPrice": avg_entry,
+                    "breakevenPrice": round(be_price, 4),
+                    "markPrice": None,
+                    "grossUnrealizedPnl": None,
+                    "netUnrealizedPnl": None,
+                    "inFeeTrap": False,
+                }
+            )
             continue
         mv = qty * mark
         entry_cost = qty * avg_entry * cost_rate
         exit_cost = mv * cost_rate
-        net_unrealized = (mark - avg_entry) * qty - entry_cost - exit_cost
+        rt_cost = entry_cost + exit_cost
+        gross_unrealized = (mark - avg_entry) * qty
+        net_unrealized = gross_unrealized - rt_cost
+        in_trap = (mark > avg_entry) and (net_unrealized <= 0.0)
+        if in_trap:
+            fee_trap_count += 1
         total_mv += mv
         total_exit_cost += exit_cost
+        total_rt_cost += rt_cost
+        total_gross_unrealized += gross_unrealized
         total_net_unrealized += net_unrealized
         valued_count += 1
         details.append(
@@ -820,9 +843,13 @@ def compute_paper_equity_snapshot(base_dir: str, prices_json: str) -> str:
                 "pair": pair,
                 "quantity": qty,
                 "avgEntryPrice": avg_entry,
+                "breakevenPrice": round(be_price, 4),
                 "markPrice": round(mark, 4),
                 "marketValue": round(mv, 2),
+                "grossUnrealizedPnl": round(gross_unrealized, 4),
+                "estimatedRoundTripCost": round(rt_cost, 4),
                 "netUnrealizedPnl": round(net_unrealized, 4),
+                "inFeeTrap": in_trap,
             }
         )
 
@@ -830,12 +857,17 @@ def compute_paper_equity_snapshot(base_dir: str, prices_json: str) -> str:
     return json.dumps(
         {
             "hasAccount": True,
+            "feeProfile": FEE_PROFILE,
+            "roundTripCostPct": round_trip_cost_pct,
             "availableCash": round(cash, 2),
             "valuedPositionsCount": valued_count,
             "unvaluedPositionsCount": unvalued_count,
             "marketValueTotal": round(total_mv, 2),
             "estimatedExitCosts": round(total_exit_cost, 4),
+            "estimatedRoundTripCosts": round(total_rt_cost, 4),
+            "grossUnrealizedPnl": round(total_gross_unrealized, 4),
             "netUnrealizedPnl": round(total_net_unrealized, 4),
+            "feeTrapCount": fee_trap_count,
             "estimatedEquity": round(estimated_equity, 2) if estimated_equity is not None else None,
             "positions": details,
         },
@@ -862,9 +894,20 @@ def check_paper_order_risk(
         return json.dumps({"ok": False, "insufficientCash": False, "requiresOverride": False, "reasons": ["Crea primero una cartera PAPER virtual."]}, ensure_ascii=False)
 
     cash = float(paper["availableCash"])
+    cost_rate = COMMISSION_RATE + SLIPPAGE_RATE
     fee = float(notional_usdt) * COMMISSION_RATE
     slippage = float(notional_usdt) * SLIPPAGE_RATE
-    total_debit = float(notional_usdt) + fee + slippage
+    entry_cost = fee + slippage
+    round_trip_cost = float(notional_usdt) * cost_rate * 2.0
+    round_trip_cost_pct = round(cost_rate * 2.0 * 100.0, 3)
+    be_price = float(ref_price) * (1.0 + cost_rate) / max(1.0 - cost_rate, 1e-9)
+    min_move_pct = ((be_price / float(ref_price)) - 1.0) * 100.0
+    total_debit = float(notional_usdt) + entry_cost
+    fee_tag = "BNB" if FEE_PROFILE == "bnb" else "Estándar"
+    cost_summary = (
+        f"Tarifa {fee_tag} {round_trip_cost_pct:.2f}% i/v: requiere subir +{min_move_pct:.2f}% "
+        f"(a {be_price:.4f} USDT) para cubrir {round_trip_cost:.2f} USDT de costes fijos."
+    )
 
     pair_basis = 0.0
     total_basis = 0.0
@@ -897,6 +940,15 @@ def check_paper_order_risk(
             "pair": pair,
             "notionalUsdt": round(float(notional_usdt), 2),
             "totalDebitUsdt": round(total_debit, 2),
+            "feeProfile": FEE_PROFILE,
+            "roundTripCostPct": round_trip_cost_pct,
+            "estimatedEntryFeeUsdt": round(fee, 4),
+            "estimatedEntrySlippageUsdt": round(slippage, 4),
+            "estimatedEntryCostUsdt": round(entry_cost, 4),
+            "estimatedRoundTripCostUsdt": round(round_trip_cost, 4),
+            "breakevenPrice": round(be_price, 4),
+            "minMoveToBreakevenPct": round(min_move_pct, 3),
+            "costSummary": cost_summary,
             "pairExposurePct": round(proj_pair_pct, 1),
             "totalExposurePct": round(proj_total_pct, 1),
             "maxPairPct": round(max_pair_pct * 100.0, 1),

@@ -1804,6 +1804,68 @@ class TestTiEnginePython(unittest.TestCase):
         finally:
             ti_engine.set_fee_profile("bnb")
 
+    def test_check_paper_order_risk_includes_fixed_commission_breakeven(self):
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "PreOrder Cost", 10000.0)
+
+                ti_engine.set_fee_profile("bnb")
+                r_bnb = json.loads(ti_engine.check_paper_order_risk(tmp, "BTC/USDT", 1000.0, 50000.0))
+                self.assertTrue(r_bnb["ok"])
+                self.assertEqual(r_bnb["feeProfile"], "bnb")
+                self.assertAlmostEqual(r_bnb["roundTripCostPct"], 0.25, places=3)
+                self.assertAlmostEqual(r_bnb["estimatedEntryFeeUsdt"], 0.75, places=4)
+                self.assertAlmostEqual(r_bnb["estimatedEntrySlippageUsdt"], 0.50, places=4)
+                self.assertAlmostEqual(r_bnb["estimatedEntryCostUsdt"], 1.25, places=4)
+                self.assertAlmostEqual(r_bnb["estimatedRoundTripCostUsdt"], 2.50, places=4)
+                self.assertGreater(r_bnb["breakevenPrice"], 50000.0)
+                self.assertAlmostEqual(r_bnb["minMoveToBreakevenPct"], 0.25, places=2)
+                self.assertIn("Tarifa BNB 0.25%", r_bnb["costSummary"])
+
+                # Switch to standard fee -> higher round-trip cost & break-even price
+                ti_engine.set_fee_profile("standard")
+                r_std = json.loads(ti_engine.check_paper_order_risk(tmp, "BTC/USDT", 1000.0, 50000.0))
+                self.assertEqual(r_std["feeProfile"], "standard")
+                self.assertAlmostEqual(r_std["roundTripCostPct"], 0.30, places=3)
+                self.assertAlmostEqual(r_std["estimatedRoundTripCostUsdt"], 3.00, places=4)
+                self.assertGreater(r_std["breakevenPrice"], r_bnb["breakevenPrice"])
+                self.assertIn("Tarifa Estándar 0.30%", r_std["costSummary"])
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
+    def test_equity_snapshot_fee_audit_and_fee_trap(self):
+        try:
+            ti_engine.set_fee_profile("bnb")
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "Snapshot Fee", 10000.0)
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+
+                # Mark +0.15% gross (50075) < 0.25% BNB round-trip cost => fee trap!
+                snap_trap = json.loads(
+                    ti_engine.compute_paper_equity_snapshot(tmp, json.dumps({"BTC/USDT": 50075.0}))
+                )
+                self.assertEqual(snap_trap["feeProfile"], "bnb")
+                self.assertAlmostEqual(snap_trap["roundTripCostPct"], 0.25, places=3)
+                self.assertGreater(snap_trap["grossUnrealizedPnl"], 0.0)
+                self.assertLess(snap_trap["netUnrealizedPnl"], 0.0)
+                self.assertGreater(snap_trap["estimatedRoundTripCosts"], 2.4)
+                self.assertEqual(snap_trap["feeTrapCount"], 1)
+                p = snap_trap["positions"][0]
+                self.assertTrue(p["inFeeTrap"])
+                self.assertGreater(p["breakevenPrice"], 50075.0)
+
+                # Mark +1.0% gross (50500) clears BNB costs => no fee trap
+                snap_ok = json.loads(
+                    ti_engine.compute_paper_equity_snapshot(tmp, json.dumps({"BTC/USDT": 50500.0}))
+                )
+                self.assertEqual(snap_ok["feeTrapCount"], 0)
+                self.assertGreater(snap_ok["netUnrealizedPnl"], 0.0)
+                self.assertFalse(snap_ok["positions"][0]["inFeeTrap"])
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
 
 if __name__ == "__main__":
     unittest.main()
