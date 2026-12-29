@@ -1978,7 +1978,9 @@ class MainActivity : AppCompatActivity() {
                     val lines = StringBuilder()
                     val avail = res.optInt("availableCount", 0)
                     val total = res.optInt("totalPairs", 3)
-                    lines.append("ESCÁNER ($avail/$total disponibles · 1h + 15m)\n")
+                    val feeTag = if (res.optString("feeProfile") == "standard") "Estándar" else "BNB"
+                    val rtCost = res.optDouble("roundTripCostPct", 0.25)
+                    lines.append("ESCÁNER ($avail/$total disponibles · 1h + 15m · $feeTag $rtCost% ida/vuelta)\n")
                     var updatedPrices = 0
                     if (items != null) {
                         for (i in 0 until items.length()) {
@@ -2000,12 +2002,26 @@ class MainActivity : AppCompatActivity() {
                                 else -> "[OK]"
                             }
                             val edge = if (it.optBoolean("costEdgeOk", false)) "OK" else "ESTRECHO"
+                            val gate = if (it.optBoolean("passesCostGate", false)) "APROBADA" else "BLOQUEADA"
                             val atrStr = if (it.isNull("atrPct")) "N/D" else "${it.optDouble("atrPct")}%"
                             val rsiStr = if (it.isNull("rsi14")) "N/D" else "${it.opt("rsi14")}"
                             lines.append("• $pair $qTag: $price USDT\n")
                             lines.append("  1h=${it.optString("bias1h")} · 15m=${it.optString("bias15m")} (${it.optString("alignment")})\n")
+                            if (!it.isNull("netSlPct") && !it.isNull("netTp2Pct")) {
+                                val slN = it.optDouble("netSlPct")
+                                val tp2N = it.optDouble("netTp2Pct")
+                                val rrN = it.optDouble("netRrToTp2")
+                                val tp2Sign = if (tp2N >= 0.0) "+" else ""
+                                lines.append("  SL neto ${String.format(java.util.Locale.US, "%.2f", slN)}% | TP2 neto $tp2Sign${String.format(java.util.Locale.US, "%.2f", tp2N)}% (RR 1:$rrN) · Costes [$gate]\n")
+                            }
                             lines.append("  RSI14 $rsiStr · ATR14 $atrStr ($edge) · WAIT\n")
                         }
+                    }
+                    val bestPair = if (res.isNull("bestCostAdjustedPair")) "" else res.optString("bestCostAdjustedPair", "")
+                    if (bestPair.isNotEmpty()) {
+                        lines.append("Mejor margen neto (solo ref.): $bestPair · WAIT (Holdout bloqueado)")
+                    } else {
+                        lines.append("Ningún par supera la compuerta de costes fijos · WAIT")
                     }
                     val textOut = lines.toString().trim()
                     lastScannerReport = textOut

@@ -1507,6 +1507,65 @@ class TestTiEnginePython(unittest.TestCase):
         finally:
             ti_engine.set_fee_profile("bnb")
 
+    def test_scan_all_pairs_includes_cost_gate_and_net_percentages(self):
+        interval_map = {"1h": 3_600_000, "15m": 900_000}
+
+        def _fake_urlopen(req, timeout=6):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            interval = "1h" if "interval=1h" in url else "15m"
+            step_ms = interval_map[interval]
+            now_ms = int(ti_engine.time.time() * 1000)
+            base_t = now_ms - 101 * step_ms
+            if "BTCUSDT" in url:
+                # Tiny range (ATR ~0.05%) -> MUST fail fixed commission cost gate
+                base_p, amp, trend = 50000.0, 25.0, 5.0
+            elif "ETHUSDT" in url:
+                # Healthy range (ATR ~2.0%) + steady uptrend -> MUST pass cost gate & win ranking
+                base_p, amp, trend = 3000.0, 60.0, 12.0
+            else:
+                # Simulate offline SOL
+                raise OSError("network unreachable")
+            rows = []
+            for i in range(100):
+                t0 = base_t + i * step_ms
+                c0 = base_p + i * trend
+                rows.append([t0, str(c0), str(c0 + amp), str(c0 - amp), str(c0 + trend * 0.5), "100", t0 + step_ms - 1])
+
+            class _Resp:
+                def __enter__(self_inner):
+                    return self_inner
+                def __exit__(self_inner, *args):
+                    return False
+                def read(self_inner):
+                    return json.dumps(rows).encode("utf-8")
+
+            return _Resp()
+
+        orig_urlopen = ti_engine.urllib.request.urlopen
+        try:
+            ti_engine.set_fee_profile("bnb")
+            ti_engine.urllib.request.urlopen = _fake_urlopen
+            res = json.loads(ti_engine.scan_all_pairs())
+            self.assertEqual(res["feeProfile"], "bnb")
+            self.assertEqual(res["roundTripCostPct"], 0.25)
+            self.assertEqual(res["availableCount"], 2)
+            self.assertEqual(res["decision"], "WAIT")
+            self.assertEqual(res["execution"], "NOT_AUTHORIZED")
+            self.assertEqual(res["bestCostAdjustedPair"], "ETH/USDT")
+            self.assertEqual(res["passingCostGateCount"], 1)
+
+            by_pair = {it["pair"]: it for it in res["pairs"]}
+            self.assertFalse(by_pair["BTC/USDT"]["passesCostGate"])
+            self.assertTrue(by_pair["ETH/USDT"]["passesCostGate"])
+            self.assertIsNotNone(by_pair["ETH/USDT"]["netSlPct"])
+            self.assertIsNotNone(by_pair["ETH/USDT"]["netTp2Pct"])
+            self.assertGreater(by_pair["ETH/USDT"]["netTp2Pct"], 0.0)
+            self.assertFalse(by_pair["SOL/USDT"]["available"])
+            self.assertFalse(by_pair["SOL/USDT"]["passesCostGate"])
+        finally:
+            ti_engine.urllib.request.urlopen = orig_urlopen
+            ti_engine.set_fee_profile("bnb")
+
 
 if __name__ == "__main__":
     unittest.main()

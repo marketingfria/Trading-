@@ -2451,6 +2451,8 @@ def scan_all_pairs() -> str:
             atr14 = (ref_15m.get("indicators") or {}).get("atr14")
             atr_pct = round((atr14 / last_close) * 100.0, 3) if (atr14 and last_close and last_close > 0) else None
             cost_edge_ok = (atr_pct is not None) and (atr_pct >= round_trip_cost_pct * 1.5)
+            risk_plan = compute_paper_risk_plan(last_close, atr14)
+            passes_cost_gate = bool(risk_plan.get("passesCostGate", False)) if risk_plan else False
             fresh_ok = bool(ref_15m["freshnessOk"] and ref_1h["freshnessOk"])
             integrity_ok = bool(ref_15m["integrityOk"] and ref_1h["integrityOk"])
             gaps_total = int(ref_15m["gaps"] + ref_1h["gaps"])
@@ -2475,6 +2477,13 @@ def scan_all_pairs() -> str:
                     "rsi14": (ref_15m.get("indicators") or {}).get("rsi14"),
                     "atrPct": atr_pct,
                     "costEdgeOk": cost_edge_ok,
+                    "passesCostGate": passes_cost_gate,
+                    "netSlPct": risk_plan["netSlPct"] if risk_plan else None,
+                    "netTp1Pct": risk_plan["netTp1Pct"] if risk_plan else None,
+                    "netTp2Pct": risk_plan["netTp2Pct"] if risk_plan else None,
+                    "netRrToTp2": risk_plan["netRrToTp2"] if risk_plan else None,
+                    "riskRewardVerdict": risk_plan["riskRewardVerdict"] if risk_plan else "UNKNOWN",
+                    "riskPlan": risk_plan,
                     "freshnessOk": fresh_ok,
                     "integrityOk": integrity_ok,
                     "gaps": gaps_total,
@@ -2489,17 +2498,25 @@ def scan_all_pairs() -> str:
                     "available": False,
                     "lastClose": None,
                     "error": f"Sin red ({type(exc).__name__})",
+                    "passesCostGate": False,
                     "decision": "WAIT",
                     "execution": "NOT_AUTHORIZED",
                 }
             )
 
+    passing = [it for it in items if it.get("available") and it.get("passesCostGate") and it.get("netRrToTp2") is not None]
+    passing.sort(key=lambda x: (1 if x.get("alignment") == "ALIGNED_BULLISH" else 0, float(x["netRrToTp2"])), reverse=True)
+    best_pair = passing[0]["pair"] if passing else None
+
     return json.dumps(
         {
             "checkedAt": _now_iso(),
+            "feeProfile": FEE_PROFILE,
             "availableCount": available_count,
             "totalPairs": 3,
             "roundTripCostPct": round_trip_cost_pct,
+            "bestCostAdjustedPair": best_pair,
+            "passingCostGateCount": len(passing),
             "decision": "WAIT",
             "execution": "NOT_AUTHORIZED",
             "pairs": items,
