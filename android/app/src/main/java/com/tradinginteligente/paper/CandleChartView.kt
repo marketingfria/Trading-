@@ -36,6 +36,7 @@ class CandleChartView(context: Context) : View(context) {
     private var slPrice: Double? = null
     private var tp1Price: Double? = null
     private var tp2Price: Double? = null
+    private var breakevenPrice: Double? = null
     private var alertLines: List<Pair<String, Double>> = emptyList()
     private var candles: List<Candle> = emptyList()
     private var ema20: List<Double?> = emptyList()
@@ -142,9 +143,29 @@ class CandleChartView(context: Context) : View(context) {
         textAlign = Paint.Align.RIGHT
     }
 
+    private val breakevenLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#0284C7")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.25f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(6f), dp(3f)), 0f)
+    }
+    private val breakevenTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#0284C7")
+        textSize = sp(8.5f)
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
     fun setShowRiskLevels(show: Boolean) {
         if (showRiskLevels != show) {
             showRiskLevels = show
+            invalidate()
+        }
+    }
+
+    fun setBreakevenPrice(price: Double?) {
+        val clean = if (price != null && price.isFinite() && price > 0.0) price else null
+        if (breakevenPrice != clean) {
+            breakevenPrice = clean
             invalidate()
         }
     }
@@ -343,6 +364,14 @@ class CandleChartView(context: Context) : View(context) {
             }
         }
 
+        // Expand Y-axis for open position break-even ONLY within ±25% of mid so candles remain legible
+        val be = breakevenPrice
+        val drawBe = be != null && abs(be - refMid) <= maxAlertDist
+        if (drawBe && be != null) {
+            if (be < minPrice) minPrice = be
+            if (be > maxPrice) maxPrice = be
+        }
+
         var span = maxPrice - minPrice
         if (span <= 0.0) {
             span = max(abs(maxPrice) * 0.01, 1.0)
@@ -459,6 +488,14 @@ class CandleChartView(context: Context) : View(context) {
         }
         if (hasBelowClipped) {
             canvas.drawText("▼ ALR lejana", plotRight - dp(2f), plotBottom - dp(2f), alertTextPaint)
+        }
+
+        // Open PAPER position exact break-even line
+        if (drawBe && be != null) {
+            val by = yFor(be)
+            canvas.drawLine(plotLeft, by, plotRight, by, breakevenLinePaint)
+            val lblY = (by + dp(10f)).coerceIn(plotTop + dp(9f), plotBottom - dp(2f))
+            canvas.drawText("BE ${formatPrice(be)}", plotLeft + dp(2f), lblY, breakevenTextPaint)
         }
 
         // Last close dashed line + badge

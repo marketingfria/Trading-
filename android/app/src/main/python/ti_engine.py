@@ -3127,6 +3127,168 @@ def dedupe_append_price_alerts(
     )
 
 
+def compute_paper_order_preview(
+    base_dir: str,
+    pair: str,
+    side: str,
+    value: float,
+    ref_price: float,
+    quote_age_seconds: int = 0,
+    max_quote_age_seconds: int = 600,
+) -> str:
+    """Calcula vista previa exacta PAPER (cantidad, comisión, deslizamiento, PnL neto estimado y frescura de cotización)."""
+    safe_side = str(side).lower()
+    if pair not in ALLOWED_PAIRS or safe_side not in ("buy", "sell"):
+        return json.dumps({"ok": False, "error": "Par o lado no permitido."}, ensure_ascii=False)
+    if float(ref_price) <= 0.0 or float(value) <= 0.0:
+        return json.dumps({"ok": False, "error": "Valor y precio deben ser positivos."}, ensure_ascii=False)
+
+    age_s = max(0, int(quote_age_seconds))
+    quote_stale = age_s > int(max_quote_age_seconds)
+    age_min = round(age_s / 60.0, 1)
+    stale_msg = (
+        f"Cotización con {age_min} min de antigüedad (límite {int(max_quote_age_seconds // 60)} min). Actualiza antes si deseas precio reciente."
+        if quote_stale
+        else ""
+    )
+
+    if safe_side == "buy":
+        gross = float(value)
+        fee = gross * COMMISSION_RATE
+        slip = gross * SLIPPAGE_RATE
+        qty = gross / float(ref_price)
+        return json.dumps(
+            {
+                "ok": True,
+                "side": "buy",
+                "pair": pair,
+                "refPrice": round(float(ref_price), 4),
+                "estimatedQty": round(qty, 6),
+                "grossNotional": round(gross, 2),
+                "estimatedFee": round(fee, 4),
+                "estimatedSlippage": round(slip, 4),
+                "totalDebit": round(gross + fee + slip, 2),
+                "quoteAgeSeconds": age_s,
+                "quoteStale": quote_stale,
+                "staleMessage": stale_msg,
+            },
+            ensure_ascii=False,
+        )
+
+    # sell preview using fraction (0 < value <= 1.0)
+    frac = float(value)
+    if frac > 1.0 + 1e-9:
+        return json.dumps({"ok": False, "error": "Fracción de venta inválida."}, ensure_ascii=False)
+    paper = json.loads(get_paper_summary(base_dir))
+    if not paper.get("hasAccount"):
+        return json.dumps({"ok": False, "error": "Crea primero una cartera PAPER virtual."}, ensure_ascii=False)
+    pos = next((p for p in (paper.get("openPositions") or []) if p["pair"] == pair), None)
+    if not pos:
+        return json.dumps({"ok": False, "error": f"No hay posición abierta en {pair}."}, ensure_ascii=False)
+
+    open_qty = float(pos["quantity"])
+    avg_entry = float(pos["avgEntryPrice"])
+    sell_qty = open_qty if frac >= 0.999999 else open_qty * frac
+    gross = sell_qty * float(ref_price)
+    fee = gross * COMMISSION_RATE
+    slip = gross * SLIPPAGE_RATE
+    entry_costs = avg_entry * sell_qty * (COMMISSION_RATE + SLIPPAGE_RATE)
+    est_net_pnl = (float(ref_price) - avg_entry) * sell_qty - entry_costs - fee - slip
+
+    return json.dumps(
+        {
+            "ok": True,
+            "side": "sell",
+            "pair": pair,
+            "refPrice": round(float(ref_price), 4),
+            "fraction": round(frac, 2),
+            "estimatedQty": round(sell_qty, 6),
+            "grossNotional": round(gross, 2),
+            "estimatedFee": round(fee, 4),
+            "estimatedSlippage": round(slip, 4),
+            "netCredit": round(gross - fee - slip, 2),
+            "estimatedNetPnl": round(est_net_pnl, 2),
+            "quoteAgeSeconds": age_s,
+            "quoteStale": quote_stale,
+            "staleMessage": stale_msg,
+        },
+        ensure_ascii=False,
+    )
+
+
+def get_paper_open_positions_targets(base_dir: str, prices_json: str = "{}") -> str:
+    """Calcula break-even exacto y objetivos netos (-1%, +1%, +2%) tras comisiones y deslizamiento para posiciones PAPER abiertas."""
+    try:
+        raw_prices = json.loads(prices_json) if prices_json else {}
+    except Exception:
+        raw_prices = {}
+    if not isinstance(raw_prices, dict):
+        raw_prices = {}
+
+    cost_side = COMMISSION_RATE + SLIPPAGE_RATE  # 0.0015 por lado
+    denom = 1.0 - cost_side
+
+    def _price_for_net_pct(entry_price: float, target_pct: float) -> float:
+        return entry_price * (1.0 + cost_side + target_pct) / denom
+
+    paper = json.loads(get_paper_summary(base_dir))
+    if not paper.get("hasAccount"):
+        return json.dumps({"hasAccount": False, "positions": []}, ensure_ascii=False)
+
+    out_positions: list[dict[str, Any]] = []
+    for pos in paper.get("openPositions") or []:
+        pair = pos["pair"]
+        qty = float(pos["quantity"])
+        entry = float(pos["avgEntryPrice"])
+        if qty <= 0.0 or entry <= 0.0:
+            continue
+
+        be_price = _price_for_net_pct(entry, 0.0)
+        tp_1 = _price_for_net_pct(entry, 0.01)
+        tp_2 = _price_for_net_pct(entry, 0.02)
+        sl_1 = _price_for_net_pct(entry, -0.01)
+
+        mark_raw = raw_prices.get(pair)
+        try:
+            mark = float(mark_raw) if mark_raw is not None else 0.0
+        except (TypeError, ValueError):
+            mark = 0.0
+
+        if mark > 0.0:
+            dist_pct = ((be_price - mark) / mark) * 100.0
+            in_profit = mark > be_price
+        else:
+            mark = 0.0
+            dist_pct = None
+            in_profit = None
+
+        out_positions.append(
+            {
+                "pair": pair,
+                "quantity": round(qty, 6),
+                "avgEntryPrice": round(entry, 4),
+                "breakevenPrice": round(be_price, 4),
+                "stopLoss1PctPrice": round(sl_1, 4),
+                "target1PctPrice": round(tp_1, 4),
+                "target2PctPrice": round(tp_2, 4),
+                "markPrice": round(mark, 4) if mark > 0.0 else None,
+                "distanceToBreakevenPct": round(dist_pct, 2) if dist_pct is not None else None,
+                "inProfitAfterCosts": in_profit,
+            }
+        )
+
+    return json.dumps(
+        {
+            "hasAccount": True,
+            "costPerSidePct": round(cost_side * 100.0, 3),
+            "positions": out_positions,
+        },
+        ensure_ascii=False,
+    )
+
+
+
+
 
 
 

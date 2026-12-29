@@ -70,6 +70,8 @@ class MainActivity : AppCompatActivity() {
     private val buySizeButtons = mutableMapOf<Double, Button>()
     private val sellPctButtons = mutableMapOf<Double, Button>()
     private val lastLivePrices = mutableMapOf<String, Double>()
+    private val lastLivePriceAtMs = mutableMapOf<String, Long>()
+    private val lastBreakevenByPair = mutableMapOf<String, Double>()
     private val lastChartByPair = mutableMapOf<String, JSONObject>()
     private val lastChartsByPairTf = mutableMapOf<String, JSONObject>()
     private var lastPaperSummary: JSONObject? = null
@@ -696,6 +698,7 @@ class MainActivity : AppCompatActivity() {
         fullPairBtn.text = "Usar $selectedPair en 60m"
         alertCreateBtn.text = "Crear alerta ($selectedPair)"
         syncChartAlerts()
+        candleChart.setBreakevenPrice(lastBreakevenByPair[selectedPair])
         refreshPairJournal()
         renderActiveChart()
     }
@@ -991,6 +994,7 @@ class MainActivity : AppCompatActivity() {
                     val price = res.optDouble("lastClose", 0.0)
                     if (price > 0.0) {
                         lastLivePrices[pair] = price
+                        lastLivePriceAtMs[pair] = System.currentTimeMillis()
                         lastPaperSummary?.let { renderPaperSummary(it) }
                         evaluateStoredAlerts(showFeedback = false)
                     }
@@ -1063,6 +1067,11 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun quoteAgeSecondsFor(pair: String): Int {
+        val ts = lastLivePriceAtMs[pair] ?: return 0
+        return ((System.currentTimeMillis() - ts) / 1000L).coerceAtLeast(0L).toInt()
+    }
+
     private fun simulatePaperBuy() {
         val pair = selectedPair
         val amount = selectedBuyUsdt
@@ -1071,13 +1080,23 @@ class MainActivity : AppCompatActivity() {
             paperText.text = "Ejecuta primero 'Analizar $pair' para usar un precio de cierre real."
             return
         }
+        val ageSec = quoteAgeSecondsFor(pair)
         Thread {
             try {
                 val mod = ensurePython().getModule("ti_engine")
                 val dbDir = dbDirPath()
+                val preview = JSONObject(
+                    mod.callAttr("compute_paper_order_preview", dbDir, pair, "buy", amount, refPrice, ageSec).toString()
+                )
                 val risk = JSONObject(
                     mod.callAttr("check_paper_order_risk", dbDir, pair, amount, refPrice).toString()
                 )
+                val stale = preview.optBoolean("quoteStale", false)
+                val previewLine = if (preview.optBoolean("ok")) {
+                    "Cantidad est.: ${preview.optDouble("estimatedQty")} · Costes: ${(preview.optDouble("estimatedFee") + preview.optDouble("estimatedSlippage"))} USDT · Total débito: ${preview.optDouble("totalDebit")} USDT"
+                } else {
+                    ""
+                }
                 if (!risk.optBoolean("ok")) {
                     val reasonsArr = risk.optJSONArray("reasons")
                     val reasonMsg = buildString {
@@ -1088,10 +1107,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }.trim()
                     if (risk.optBoolean("requiresOverride")) {
+                        val staleBlock = if (stale) "\n\n⚠ ${preview.optString("staleMessage")}" else ""
                         runOnUiThread {
                             AlertDialog.Builder(this)
                                 .setTitle("Aviso de exposición ($pair)")
-                                .setMessage("$reasonMsg\n\n¿Ejecutar de todas formas en modo PAPER virtual?")
+                                .setMessage("$reasonMsg\n\n$previewLine$staleBlock\n\n¿Ejecutar de todas formas en modo PAPER virtual?")
                                 .setPositiveButton("Sí, simular") { _, _ -> executePaperBuyNow(pair, amount, refPrice) }
                                 .setNegativeButton("Cancelar", null)
                                 .show()
@@ -1100,6 +1120,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     runOnUiThread {
                         paperText.text = "Compra bloqueada:\n$reasonMsg"
+                    }
+                    return@Thread
+                }
+                if (stale) {
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle("Cotización atrasada ($pair)")
+                            .setMessage("${preview.optString("staleMessage")}\n\nPrecio guardado: $refPrice USDT\n$previewLine\n\n¿Simular compra PAPER igualmente?")
+                            .setPositiveButton("Sí, simular") { _, _ -> executePaperBuyNow(pair, amount, refPrice) }
+                            .setNegativeButton("Cancelar", null)
+                            .show()
                     }
                     return@Thread
                 }
@@ -1137,16 +1168,42 @@ class MainActivity : AppCompatActivity() {
             paperText.text = "Ejecuta primero 'Analizar $pair' para usar un precio de cierre real."
             return
         }
-        if (frac >= 0.999) {
-            AlertDialog.Builder(this)
-                .setTitle("Confirmar cierre total ($pair)")
-                .setMessage("Se simulará el cierre del 100% de la posición PAPER en $pair @ $refPrice USDT (con comisión y deslizamiento). ¿Continuar?")
-                .setPositiveButton("Sí, cerrar 100%") { _, _ -> executePaperSellNow(pair, refPrice, 1.0) }
-                .setNegativeButton("Cancelar", null)
-                .show()
-            return
-        }
-        executePaperSellNow(pair, refPrice, frac)
+        val ageSec = quoteAgeSecondsFor(pair)
+        Thread {
+            try {
+                val preview = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("compute_paper_order_preview", dbDirPath(), pair, "sell", frac, refPrice, ageSec)
+                        .toString()
+                )
+                if (!preview.optBoolean("ok")) {
+                    runOnUiThread { paperText.text = "Venta bloqueada: ${preview.optString("error")}" }
+                    return@Thread
+                }
+                val stale = preview.optBoolean("quoteStale", false)
+                if (frac >= 0.999 || stale) {
+                    val pctTxt = if (frac >= 0.999) "100%" else "${(frac * 100).toInt()}%"
+                    val title = if (stale && frac < 0.999) "Cotización atrasada ($pair)" else "Confirmar cierre $pctTxt ($pair)"
+                    val staleLine = if (stale) "\n\n⚠ ${preview.optString("staleMessage")}" else ""
+                    val msg = "Cantidad: ${preview.optDouble("estimatedQty")} @ $refPrice USDT\n" +
+                        "Costes salida: ${(preview.optDouble("estimatedFee") + preview.optDouble("estimatedSlippage"))} USDT\n" +
+                        "Crédito neto est.: ${preview.optDouble("netCredit")} USDT\n" +
+                        "PnL neto est. (ida/vuelta): ${preview.optDouble("estimatedNetPnl")} USDT$staleLine\n\n¿Continuar?"
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle(title)
+                            .setMessage(msg)
+                            .setPositiveButton("Sí, cerrar $pctTxt") { _, _ -> executePaperSellNow(pair, refPrice, frac) }
+                            .setNegativeButton("Cancelar", null)
+                            .show()
+                    }
+                    return@Thread
+                }
+                executePaperSellNow(pair, refPrice, frac)
+            } catch (err: Exception) {
+                runOnUiThread { paperText.text = "Venta bloqueada: ${err.message}" }
+            }
+        }.start()
     }
 
     private fun executePaperSellNow(pair: String, refPrice: Double, fraction: Double) {
@@ -1370,15 +1427,34 @@ class MainActivity : AppCompatActivity() {
         val pricesJson = pricesObj.toString()
         Thread {
             try {
+                val mod = ensurePython().getModule("ti_engine")
+                val dbDir = dbDirPath()
                 val rb = JSONObject(
-                    ensurePython().getModule("ti_engine")
-                        .callAttr("get_paper_portfolio_risk_breakdown", dbDirPath(), pricesJson)
-                        .toString()
+                    mod.callAttr("get_paper_portfolio_risk_breakdown", dbDir, pricesJson).toString()
                 )
+                val beRes = JSONObject(
+                    mod.callAttr("get_paper_open_positions_targets", dbDir, pricesJson).toString()
+                )
+                val beMap = mutableMapOf<String, Double>()
+                val beArr = beRes.optJSONArray("positions")
+                if (beArr != null) {
+                    for (i in 0 until beArr.length()) {
+                        val pos = beArr.getJSONObject(i)
+                        val p = pos.optString("pair")
+                        val beVal = pos.optDouble("breakevenPrice", 0.0)
+                        if (p.isNotEmpty() && beVal > 0.0) {
+                            beMap[p] = beVal
+                        }
+                    }
+                }
                 if (!rb.optBoolean("hasAccount")) {
                     val emptyMsg = "RIESGO Y EXPOSICIÓN · Sin cartera creada."
                     lastRiskBreakdownReport = emptyMsg
-                    runOnUiThread { riskBreakdownText.text = emptyMsg }
+                    runOnUiThread {
+                        lastBreakevenByPair.clear()
+                        candleChart.setBreakevenPrice(null)
+                        riskBreakdownText.text = emptyMsg
+                    }
                     return@Thread
                 }
                 val srcLabel = when (rb.optString("valuationSource")) {
@@ -1402,6 +1478,21 @@ class MainActivity : AppCompatActivity() {
                         lines.append("  • ${p.optString("pair")}: ${p.optDouble("exposurePct")}% [$st] (margen ${p.optDouble("headroomUsdt")} USDT)\n")
                     }
                 }
+                if (beArr != null && beArr.length() > 0) {
+                    lines.append("METAS NETAS (tras comisiones y deslizamiento):\n")
+                    for (i in 0 until beArr.length()) {
+                        val pos = beArr.getJSONObject(i)
+                        val distTag = if (!pos.isNull("distanceToBreakevenPct")) {
+                            val d = pos.optDouble("distanceToBreakevenPct", 0.0)
+                            if (pos.optBoolean("inProfitAfterCosts", false)) " [+${String.format(java.util.Locale.US, "%.2f", kotlin.math.abs(d))}% s/BE]"
+                            else " [falta +${String.format(java.util.Locale.US, "%.2f", d)}%]"
+                        } else ""
+                        lines.append(
+                            "  • ${pos.optString("pair")} BE ${pos.optDouble("breakevenPrice")}$distTag · " +
+                                "-1% ${pos.optDouble("stopLoss1PctPrice")} · +1% ${pos.optDouble("target1PctPrice")} · +2% ${pos.optDouble("target2PctPrice")}\n"
+                        )
+                    }
+                }
                 val flags = rb.optJSONArray("flags")
                 if (flags != null && flags.length() > 0) {
                     val fl = (0 until flags.length()).joinToString(", ") { flags.optString(it) }
@@ -1410,6 +1501,9 @@ class MainActivity : AppCompatActivity() {
                 val textOut = lines.toString().trim()
                 lastRiskBreakdownReport = textOut
                 runOnUiThread {
+                    lastBreakevenByPair.clear()
+                    lastBreakevenByPair.putAll(beMap)
+                    candleChart.setBreakevenPrice(lastBreakevenByPair[selectedPair])
                     riskBreakdownText.text = textOut
                     riskBreakdownText.setTextColor(
                         Color.parseColor(if (flags != null && flags.length() > 0) "#B45309" else "#0F766E")
@@ -1722,6 +1816,7 @@ class MainActivity : AppCompatActivity() {
                             val price = it.optDouble("lastClose", 0.0)
                             if (price > 0.0) {
                                 lastLivePrices[pair] = price
+                                lastLivePriceAtMs[pair] = System.currentTimeMillis()
                                 updatedPrices++
                             }
                             val qTag = when {

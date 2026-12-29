@@ -1253,6 +1253,67 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertEqual(pair_res["addedCount"], 2)
         self.assertEqual(pair_res["activeCount"], 2)
 
+    def test_compute_paper_order_preview_and_stale_quote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "Cartera Preview", 10000.0)
+
+            buy_fresh = json.loads(
+                ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "buy", 500.0, 50000.0, quote_age_seconds=30)
+            )
+            self.assertTrue(buy_fresh["ok"])
+            self.assertFalse(buy_fresh["quoteStale"])
+            self.assertEqual(buy_fresh["estimatedQty"], 0.01)
+            self.assertEqual(buy_fresh["totalDebit"], 500.75)  # 0.15% entry cost
+
+            buy_stale = json.loads(
+                ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "buy", 500.0, 50000.0, quote_age_seconds=900)
+            )
+            self.assertTrue(buy_stale["quoteStale"])
+            self.assertIn("15.0 min", buy_stale["staleMessage"])
+
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+            # Same-price sell preview MUST show exact -3.00 USDT round-trip cost (-0.30%)
+            sell_same = json.loads(
+                ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "sell", 1.0, 50000.0, quote_age_seconds=45)
+            )
+            self.assertTrue(sell_same["ok"])
+            self.assertFalse(sell_same["quoteStale"])
+            self.assertAlmostEqual(sell_same["estimatedNetPnl"], -3.0, places=2)
+
+    def test_paper_open_positions_breakeven_and_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            ti_engine.create_paper_account(tmp, "Cartera BE", 10000.0)
+            empty = json.loads(ti_engine.get_paper_open_positions_targets(tmp, "{}"))
+            self.assertTrue(empty["hasAccount"])
+            self.assertEqual(empty["positions"], [])
+
+            # Open 1000 USDT BTC @ 50000
+            ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+            res = json.loads(
+                ti_engine.get_paper_open_positions_targets(tmp, json.dumps({"BTC/USDT": 50000.0}))
+            )
+            self.assertEqual(len(res["positions"]), 1)
+            pos = res["positions"][0]
+            be = pos["breakevenPrice"]
+            tp1 = pos["target1PctPrice"]
+            tp2 = pos["target2PctPrice"]
+            sl1 = pos["stopLoss1PctPrice"]
+
+            # Strictly ordered targets around entry
+            self.assertLess(sl1, pos["avgEntryPrice"])
+            self.assertGreater(be, pos["avgEntryPrice"])
+            self.assertGreater(tp1, be)
+            self.assertGreater(tp2, tp1)
+            # At mark == entry, net PnL is negative so not yet in profit after costs
+            self.assertFalse(pos["inProfitAfterCosts"])
+            self.assertGreater(pos["distanceToBreakevenPct"], 0.0)
+
+            # Closing at exact break-even price yields ≈ 0.00 USDT net realized PnL
+            closed = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", be, None))
+            self.assertAlmostEqual(closed["realizedPnlTotal"], 0.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
