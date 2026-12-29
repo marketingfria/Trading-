@@ -1025,7 +1025,11 @@ class MainActivity : AppCompatActivity() {
                         health.optBoolean("backupPresent") -> "OK"
                         else -> "SIN"
                     }
+                    val feeTag = if (health.optString("feeProfile") == "standard") "Estándar" else "BNB"
+                    val feePct = health.optDouble("commissionRatePct", 0.075)
+                    val rtPct = health.optDouble("roundTripCostPct", 0.25)
                     dbLines.append("Autochequeo: Contable $eqTag · Holdout $hoTag · Real $realTag · Respaldo $bkTag\n")
+                    dbLines.append("Tarifa Binance: $feeTag ${feePct}%/lado (${rtPct}% ida/vuelta)\n")
                     dbLines.append("Tareas: ${health.optInt("activeJobs")} activas / ${health.optInt("pausedJobs")} pausadas · Recuperadas: $recovered")
                     detailsText.text = dbLines.toString().trim()
 
@@ -1595,13 +1599,21 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (beArr != null && beArr.length() > 0) {
-                    lines.append("METAS NETAS (tras comisiones y deslizamiento):\n")
+                    val beFeeTag = if (beRes.optString("feeProfile") == "standard") "Estándar" else "BNB"
+                    val beRtCost = beRes.optDouble("roundTripCostPct", 0.25)
+                    lines.append("METAS NETAS ($beFeeTag $beRtCost% ida/vuelta):\n")
                     for (i in 0 until beArr.length()) {
                         val pos = beArr.getJSONObject(i)
                         val distTag = if (!pos.isNull("distanceToBreakevenPct")) {
                             val d = pos.optDouble("distanceToBreakevenPct", 0.0)
-                            if (pos.optBoolean("inProfitAfterCosts", false)) " [+${String.format(java.util.Locale.US, "%.2f", kotlin.math.abs(d))}% s/BE]"
-                            else " [falta +${String.format(java.util.Locale.US, "%.2f", d)}%]"
+                            when {
+                                pos.optBoolean("inFeeTrap", false) ->
+                                    " [⚠ TRAMPA COMISIÓN: bruto +${String.format(java.util.Locale.US, "%.2f", pos.optDouble("grossReturnPct", 0.0))}% / neto ${String.format(java.util.Locale.US, "%.2f", pos.optDouble("netReturnPct", 0.0))}%]"
+                                pos.optBoolean("inProfitAfterCosts", false) ->
+                                    " [+${String.format(java.util.Locale.US, "%.2f", kotlin.math.abs(d))}% s/BE]"
+                                else ->
+                                    " [falta +${String.format(java.util.Locale.US, "%.2f", d)}%]"
+                            }
                         } else ""
                         lines.append(
                             "  • ${pos.optString("pair")} BE ${pos.optDouble("breakevenPrice")}$distTag · " +
@@ -2113,8 +2125,10 @@ class MainActivity : AppCompatActivity() {
                 val ev = JSONObject(mod.callAttr("get_evidence_summary", dbDir).toString())
                 val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
                 val lines = StringBuilder()
-                lines.append("COMPARATIVA OOS 3 PARES ($evalTf · Holdout bloqueado)\n")
-                lines.append("Disponibles: ${res.optInt("availableCount")}/${res.optInt("totalPairs")} · Decisión: ${res.optString("decision")}\n")
+                val feeTag = if (res.optString("feeProfile") == "standard") "Estándar" else "BNB"
+                val rtCost = res.optDouble("roundTripCostPct", 0.25)
+                lines.append("COMPARATIVA OOS 3 PARES ($evalTf · $feeTag $rtCost% ida/vuelta · Holdout bloqueado)\n")
+                lines.append("Disponibles: ${res.optInt("availableCount")}/${res.optInt("totalPairs")} · Aprobadas: ${res.optInt("approvedCount")}/3 · Decisión: ${res.optString("decision")}\n")
                 val pairs = res.optJSONArray("pairs")
                 if (pairs != null) {
                     for (i in 0 until pairs.length()) {
@@ -2122,9 +2136,11 @@ class MainActivity : AppCompatActivity() {
                         if (!p.optBoolean("available")) {
                             lines.append("${i + 1}. ${p.optString("pair")}: ERROR (${p.optString("error")})\n")
                         } else {
+                            val flipNote = if (p.optBoolean("oosFlippedByFees", false)) " · ⚠ COMISIONES" else ""
                             lines.append(
-                                "${i + 1}. ${p.optString("pair")} · ${p.optString("bestStrategyId")} · ${p.optString("verdict")}\n" +
-                                    "   OOS ${p.optDouble("oosNetPct")}% (BH ${p.optDouble("oosBuyHoldPct")}% · α ${p.optDouble("oosAlphaPct")}%) · PF ${p.optDouble("oosProfitFactor")} · DD ${p.optDouble("oosDrawdownPct")}%\n"
+                                "${i + 1}. ${p.optString("pair")} · ${p.optString("bestStrategyId")} · ${p.optString("verdict")}$flipNote\n" +
+                                    "   OOS neto ${p.optDouble("oosNetPct")}% (bruto ${p.optDouble("oosGrossPct")}% · costes ${p.optDouble("oosTotalCostPct")}%)\n" +
+                                    "   BH ${p.optDouble("oosBuyHoldPct")}% · α ${p.optDouble("oosAlphaPct")}% · PF ${p.optDouble("oosProfitFactor")} · DD ${p.optDouble("oosDrawdownPct")}%\n"
                             )
                         }
                     }
@@ -2351,9 +2367,20 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             "Sin posición abierta"
                         }
+                        val grossLine = if (!pj.isNull("grossRealizedPnl")) {
+                            " · Bruto: ${pj.optDouble("grossRealizedPnl")} USDT"
+                        } else {
+                            ""
+                        }
+                        val feeFlipLine = if (pj.optBoolean("flippedByFees", false)) {
+                            "\n⚠ TRAMPA DE COMISIÓN: bruto positivo pero neto negativo tras costes."
+                        } else {
+                            ""
+                        }
                         "DIARIO $pair · $openStr\n" +
                             "Fills: $fills (${pj.optInt("buyCount")}C/${pj.optInt("sellCount")}V) · Cerradas: ${pj.optInt("closedTrades")} · Acierto: ${pj.optDouble("winRatePct")}%\n" +
-                            "PnL realizado: ${pj.optDouble("realizedPnl")} USDT · Costes: ${pj.optDouble("totalCosts")} USDT (mejor ${pj.optDouble("bestTradePnl")} / peor ${pj.optDouble("worstTradePnl")})"
+                            "PnL neto: ${pj.optDouble("realizedPnl")} USDT$grossLine (mejor ${pj.optDouble("bestTradePnl")} / peor ${pj.optDouble("worstTradePnl")})\n" +
+                            "Costes: ${pj.optDouble("totalCosts")} USDT (com. ${pj.optDouble("totalFees")} + desliz. ${pj.optDouble("totalSlippage")} · ${pj.optDouble("effectiveCostPct")}%/lado)$feeFlipLine"
                     }
                 }
                 runOnUiThread { pairJournalText.text = msg }

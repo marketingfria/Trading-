@@ -1566,6 +1566,166 @@ class TestTiEnginePython(unittest.TestCase):
             ti_engine.urllib.request.urlopen = orig_urlopen
             ti_engine.set_fee_profile("bnb")
 
+    def test_scheduled_full_analysis_evaluates_fixed_costs_and_health_fee_profile(self):
+        orig_live = ti_engine.run_live_market_analysis
+        try:
+            ti_engine.set_fee_profile("bnb")
+            with tempfile.TemporaryDirectory() as tmp:
+                bk_dir = os.path.join(tmp, "backups")
+                ti_engine.initialize_and_diagnose(tmp)
+
+                health = json.loads(ti_engine.get_app_health_checklist(tmp, bk_dir))
+                self.assertEqual(health["feeProfile"], "bnb")
+                self.assertAlmostEqual(health["commissionRatePct"], 0.075, places=4)
+                self.assertAlmostEqual(health["roundTripCostPct"], 0.25, places=3)
+
+                # Mock low-volatility live analysis -> MUST log BLOQUEADA + BNB 0.25%
+                ti_engine.run_live_market_analysis = lambda pair, interval="15m": json.dumps(
+                    {
+                        "available": True,
+                        "lastClose": 50000.0,
+                        "bias": "BEARISH",
+                        "indicators": {"atr14": 50.0},
+                    }
+                )
+                job_low = json.loads(
+                    ti_engine.run_scheduled_job(tmp, "job-full-analysis", "full_analysis", "BTC/USDT", "manual")
+                )
+                self.assertEqual(job_low["status"], "completed")
+                self.assertIn("Costes [BLOQUEADA]", job_low["summary"])
+                self.assertIn("BNB 0.25%", job_low["summary"])
+                self.assertIn("WAIT", job_low["summary"])
+
+                # Mock healthy-volatility live analysis -> MUST log APROBADA
+                ti_engine.run_live_market_analysis = lambda pair, interval="15m": json.dumps(
+                    {
+                        "available": True,
+                        "lastClose": 50000.0,
+                        "bias": "BULLISH",
+                        "indicators": {"atr14": 1000.0},
+                    }
+                )
+                job_ok = json.loads(
+                    ti_engine.run_scheduled_job(tmp, "job-full-analysis", "full_analysis", "BTC/USDT", "manual")
+                )
+                self.assertEqual(job_ok["status"], "completed")
+                self.assertIn("Costes [APROBADA]", job_ok["summary"])
+                self.assertIn("TP2 +5.75%", job_ok["summary"])
+        finally:
+            ti_engine.run_live_market_analysis = orig_live
+            ti_engine.set_fee_profile("bnb")
+
+    def test_paper_pair_journal_fee_audit_and_gross_to_net_flip(self):
+        try:
+            ti_engine.set_fee_profile("bnb")
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "Fee Audit", 10000.0)
+
+                # Buy 1000 @ 50000, sell @ 50075 (+0.15% gross gain < 0.25% BNB round-trip cost)
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+                ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 50075.0)
+
+                pj = json.loads(ti_engine.get_paper_pair_journal(tmp, "BTC/USDT"))
+                self.assertTrue(pj["hasAccount"])
+                self.assertFalse(pj["hasOpenPosition"])
+                self.assertEqual(pj["closedTrades"], 1)
+                self.assertAlmostEqual(pj["grossRealizedPnl"], 1.50, places=2)
+                self.assertLess(pj["realizedPnl"], 0.0)
+                self.assertAlmostEqual(pj["realizedPnl"], -1.00, places=2)
+                self.assertAlmostEqual(pj["totalCosts"], 2.50, places=2)
+                self.assertGreater(pj["totalFees"], pj["totalSlippage"])
+                self.assertAlmostEqual(pj["effectiveCostPct"], 0.125, places=3)
+                self.assertTrue(pj["flippedByFees"])
+
+                # With an open position, grossRealizedPnl stays None (no misleading mix of open entry costs)
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0)
+                pj_open = json.loads(ti_engine.get_paper_pair_journal(tmp, "BTC/USDT"))
+                self.assertTrue(pj_open["hasOpenPosition"])
+                self.assertIsNone(pj_open["grossRealizedPnl"])
+                self.assertFalse(pj_open["flippedByFees"])
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
+    def test_multipair_walk_forward_fee_audit_and_flip(self):
+        orig_suite = ti_engine.run_strategy_suite_evaluation
+
+        def _fake_suite(base_dir, pair, interval="1h"):
+            if pair == "BTC/USDT":
+                # Gross positive (+0.20%) but killed by BNB fees (-0.25%) -> net -0.05%
+                oos = {"trades": 1, "grossReturnPct": 0.20, "netReturnPct": -0.05, "totalCostPct": 0.25, "buyHoldReturnPct": 0.1, "alphaVsHoldPct": -0.15, "profitFactor": 0.0, "maxDrawdownPct": 0.05}
+            elif pair == "ETH/USDT":
+                oos = {"trades": 2, "grossReturnPct": 4.5, "netReturnPct": 4.0, "totalCostPct": 0.5, "buyHoldReturnPct": 2.0, "alphaVsHoldPct": 2.0, "profitFactor": 2.1, "maxDrawdownPct": 1.2}
+            else:
+                return json.dumps({"available": False, "error": "Sin red"})
+            return json.dumps(
+                {
+                    "available": True,
+                    "closedCount": 500,
+                    "gaps": 0,
+                    "suite": {
+                        "strategies": [
+                            {
+                                "strategyId": "ema-cross-9-21",
+                                "name": "EMA 9/21",
+                                "verdict": "RECHAZADA",
+                                "splits": {"out_of_sample": oos, "holdout": {"netReturnPct": -0.5}},
+                            }
+                        ]
+                    },
+                }
+            )
+
+        try:
+            ti_engine.set_fee_profile("bnb")
+            ti_engine.run_strategy_suite_evaluation = _fake_suite
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                res = json.loads(ti_engine.run_multipair_walk_forward_suite(tmp, "1h"))
+                self.assertEqual(res["feeProfile"], "bnb")
+                self.assertEqual(res["roundTripCostPct"], 0.25)
+                self.assertEqual(res["approvedCount"], 0)
+                self.assertEqual(res["availableCount"], 2)
+                by_pair = {p["pair"]: p for p in res["pairs"]}
+                self.assertTrue(by_pair["BTC/USDT"]["oosFlippedByFees"])
+                self.assertAlmostEqual(by_pair["BTC/USDT"]["oosTotalCostPct"], 0.25, places=3)
+                self.assertFalse(by_pair["ETH/USDT"]["oosFlippedByFees"])
+                self.assertEqual(res["pairs"][0]["pair"], "ETH/USDT")
+        finally:
+            ti_engine.run_strategy_suite_evaluation = orig_suite
+            ti_engine.set_fee_profile("bnb")
+
+    def test_open_positions_targets_detects_fee_trap_and_net_pct(self):
+        try:
+            ti_engine.set_fee_profile("bnb")
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "Trap Targets", 10000.0)
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+
+                # Mark +0.15% above entry (50075) -> BELOW BNB 0.25% break-even => inFeeTrap = True
+                res_trap = json.loads(
+                    ti_engine.get_paper_open_positions_targets(tmp, json.dumps({"BTC/USDT": 50075.0}))
+                )
+                self.assertEqual(res_trap["feeProfile"], "bnb")
+                self.assertAlmostEqual(res_trap["roundTripCostPct"], 0.25, places=3)
+                p_trap = res_trap["positions"][0]
+                self.assertTrue(p_trap["inFeeTrap"])
+                self.assertFalse(p_trap["inProfitAfterCosts"])
+                self.assertGreater(p_trap["grossReturnPct"], 0.0)
+                self.assertLess(p_trap["netReturnPct"], 0.0)
+
+                # Mark +1.0% above entry (50500) -> clears break-even => inFeeTrap = False, inProfitAfterCosts = True
+                res_ok = json.loads(
+                    ti_engine.get_paper_open_positions_targets(tmp, json.dumps({"BTC/USDT": 50500.0}))
+                )
+                p_ok = res_ok["positions"][0]
+                self.assertFalse(p_ok["inFeeTrap"])
+                self.assertTrue(p_ok["inProfitAfterCosts"])
+                self.assertAlmostEqual(p_ok["netReturnPct"], 0.75, places=2)
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
 
 if __name__ == "__main__":
     unittest.main()

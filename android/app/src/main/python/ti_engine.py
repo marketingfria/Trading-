@@ -1261,7 +1261,18 @@ def run_scheduled_job(
         else:
             analysis = json.loads(run_live_market_analysis(safe_pair, "15m"))
             if analysis.get("available"):
-                summary = f"{safe_pair} {analysis['lastClose']} USDT · Sesgo {analysis['bias']} · WAIT."
+                atr_val = (analysis.get("indicators") or {}).get("atr14")
+                rp = compute_paper_risk_plan(analysis.get("lastClose"), atr_val)
+                if rp:
+                    fee_tag = "BNB" if FEE_PROFILE == "bnb" else "Estándar"
+                    gate_tag = "APROBADA" if rp["passesCostGate"] else "BLOQUEADA"
+                    summary = (
+                        f"{safe_pair} {analysis['lastClose']} USDT · Sesgo {analysis['bias']} · "
+                        f"Costes [{gate_tag}] (SL {rp['netSlPct']:+.2f}% / TP2 {rp['netTp2Pct']:+.2f}% · "
+                        f"{fee_tag} {rp['roundTripCostPct']}%) · WAIT."
+                    )
+                else:
+                    summary = f"{safe_pair} {analysis['lastClose']} USDT · Sesgo {analysis['bias']} · WAIT."
             else:
                 status = "skipped"
                 summary = f"Sin red pública para {safe_pair}; WAIT sin caché antiguo."
@@ -2704,6 +2715,7 @@ def get_app_health_checklist(base_dir: str, backup_dir: str) -> str:
     paused_jobs = len(jobs) - active_jobs
 
     all_critical_ok = sqlite_ok and paper_ok and holdout_locked and real_blocked and (not backup_error)
+    fp = _fee_profile_payload()
     return json.dumps(
         {
             "ok": all_critical_ok,
@@ -2715,6 +2727,9 @@ def get_app_health_checklist(base_dir: str, backup_dir: str) -> str:
             "backupHasError": backup_error,
             "activeJobs": active_jobs,
             "pausedJobs": paused_jobs,
+            "feeProfile": fp["feeProfile"],
+            "commissionRatePct": fp["commissionRatePct"],
+            "roundTripCostPct": fp["roundTripCostPct"],
         },
         ensure_ascii=False,
     )
@@ -2777,7 +2792,12 @@ def run_multipair_walk_forward_suite(base_dir: str, interval: str = "1h") -> str
                 "bestStrategyName": (best or {}).get("name"),
                 "verdict": (best or {}).get("verdict", "RECHAZADA"),
                 "oosTrades": int(oos.get("trades", 0)),
+                "oosGrossPct": float(oos.get("grossReturnPct", 0.0)),
                 "oosNetPct": float(oos.get("netReturnPct", 0.0)),
+                "oosTotalCostPct": float(oos.get("totalCostPct", 0.0)),
+                "oosFlippedByFees": bool(
+                    float(oos.get("grossReturnPct", 0.0)) > 0.0 and float(oos.get("netReturnPct", 0.0)) <= 0.0
+                ),
                 "oosBuyHoldPct": float(oos.get("buyHoldReturnPct", 0.0)),
                 "oosAlphaPct": float(oos.get("alphaVsHoldPct", 0.0)),
                 "oosProfitFactor": float(oos.get("profitFactor", 0.0)),
@@ -2801,6 +2821,8 @@ def run_multipair_walk_forward_suite(base_dir: str, interval: str = "1h") -> str
         reverse=True,
     )
     ranked = available_items + unavailable_items
+    approved_count = sum(1 for item in available_items if item.get("verdict") == "APROBADA")
+    fp = _fee_profile_payload()
 
     if available_count > 0:
         top = available_items[0]
@@ -2808,7 +2830,7 @@ def run_multipair_walk_forward_suite(base_dir: str, interval: str = "1h") -> str
             base_dir,
             "info",
             f"Comparativa Walk-Forward 3 pares ({interval})",
-            f"{available_count}/3 pares · líder OOS {top['pair']} ({top['bestStrategyId']} {top['oosNetPct']}%)",
+            f"{available_count}/3 pares · tarifa {fp['feeProfile']} ({fp['roundTripCostPct']}%) · líder OOS {top['pair']} ({top['bestStrategyId']} {top['oosNetPct']}%)",
         )
 
     return json.dumps(
@@ -2816,7 +2838,10 @@ def run_multipair_walk_forward_suite(base_dir: str, interval: str = "1h") -> str
             "available": available_count > 0,
             "checkedAt": _now_iso(),
             "interval": interval,
+            "feeProfile": fp["feeProfile"],
+            "roundTripCostPct": fp["roundTripCostPct"],
             "availableCount": available_count,
+            "approvedCount": approved_count,
             "totalPairs": 3,
             "rankingBasis": "out_of_sample_only",
             "holdoutLocked": True,
@@ -3110,7 +3135,14 @@ def get_paper_pair_journal(base_dir: str, pair: str = "BTC/USDT") -> str:
 
         buy_count = sum(1 for r in fill_rows if r[0] == "buy")
         sell_count = sum(1 for r in fill_rows if r[0] == "sell")
-        total_costs = sum(float(r[4]) + float(r[5]) for r in fill_rows)
+        total_fees = sum(float(r[4]) for r in fill_rows)
+        total_slippage = sum(float(r[5]) for r in fill_rows)
+        total_costs = total_fees + total_slippage
+        traded_notional = sum(float(r[3]) for r in fill_rows)
+        effective_cost_pct = round((total_costs / traded_notional) * 100.0, 3) if traded_notional > 0.0 else 0.0
+        # PnL bruto exacto solo cuando no hay posición abierta (evita mezclar costes de entrada abiertos)
+        gross_realized_pnl = round(realized_total + total_costs, 2) if (open_row is None and closed_pnls) else None
+        flipped_by_fees = bool(gross_realized_pnl is not None and gross_realized_pnl > 0.0 and realized_total <= 0.0)
         last_fills = [
             {
                 "side": r[0],
@@ -3136,7 +3168,13 @@ def get_paper_pair_journal(base_dir: str, pair: str = "BTC/USDT") -> str:
                 "winCount": wins,
                 "winRatePct": win_rate,
                 "realizedPnl": round(realized_total, 2),
+                "grossRealizedPnl": gross_realized_pnl,
+                "totalFees": round(total_fees, 4),
+                "totalSlippage": round(total_slippage, 4),
                 "totalCosts": round(total_costs, 2),
+                "tradedNotional": round(traded_notional, 2),
+                "effectiveCostPct": effective_cost_pct,
+                "flippedByFees": flipped_by_fees,
                 "bestTradePnl": round(max(closed_pnls), 2) if closed_pnls else 0.0,
                 "worstTradePnl": round(min(closed_pnls), 2) if closed_pnls else 0.0,
                 "lastFills": last_fills,
@@ -3424,10 +3462,18 @@ def get_paper_open_positions_targets(base_dir: str, prices_json: str = "{}") -> 
         if mark > 0.0:
             dist_pct = ((be_price - mark) / mark) * 100.0
             in_profit = mark > be_price
+            gross_pct = ((mark - entry) / entry) * 100.0
+            entry_cost = entry * qty * cost_side
+            exit_cost = mark * qty * cost_side
+            net_pct = (((mark - entry) * qty - entry_cost - exit_cost) / (entry * qty)) * 100.0
+            in_fee_trap = (mark > entry) and (not in_profit)
         else:
             mark = 0.0
             dist_pct = None
             in_profit = None
+            gross_pct = None
+            net_pct = None
+            in_fee_trap = False
 
         out_positions.append(
             {
@@ -3439,6 +3485,9 @@ def get_paper_open_positions_targets(base_dir: str, prices_json: str = "{}") -> 
                 "target1PctPrice": round(tp_1, 4),
                 "target2PctPrice": round(tp_2, 4),
                 "markPrice": round(mark, 4) if mark > 0.0 else None,
+                "grossReturnPct": round(gross_pct, 2) if gross_pct is not None else None,
+                "netReturnPct": round(net_pct, 2) if net_pct is not None else None,
+                "inFeeTrap": in_fee_trap,
                 "distanceToBreakevenPct": round(dist_pct, 2) if dist_pct is not None else None,
                 "inProfitAfterCosts": in_profit,
             }
@@ -3447,7 +3496,9 @@ def get_paper_open_positions_targets(base_dir: str, prices_json: str = "{}") -> 
     return json.dumps(
         {
             "hasAccount": True,
+            "feeProfile": FEE_PROFILE,
             "costPerSidePct": round(cost_side * 100.0, 3),
+            "roundTripCostPct": round(cost_side * 2.0 * 100.0, 3),
             "positions": out_positions,
         },
         ensure_ascii=False,
