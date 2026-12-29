@@ -67,8 +67,8 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertEqual(acc["availableCash"], 1000.0)
 
             after_buy = json.loads(ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0))
-            # 500 + 0.50 fee + 0.25 slippage = 500.75 -> remaining 499.25
-            self.assertEqual(after_buy["availableCash"], 499.25)
+            # BNB por defecto: 500 + 0.375 fee (0.075%) + 0.25 slippage (0.05%) = 500.625 -> remaining 499.375 (499.38 redondeado 2 dec)
+            self.assertAlmostEqual(after_buy["availableCash"], 499.38, places=2)
             self.assertEqual(after_buy["fillsCount"], 1)
             self.assertEqual(len(after_buy["openPositions"]), 1)
             self.assertTrue(after_buy["invariant"]["balanced"])
@@ -130,31 +130,31 @@ class TestTiEnginePython(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ti_engine.initialize_and_diagnose(tmp)
             ti_engine.create_paper_account(tmp, "Test Venta", 2000.0)
-            # Buy 500 USDT at 50000 => 0.01 BTC, buy costs = 0.75, cash = 1499.25
+            # Buy 500 USDT at 50000 => 0.01 BTC, buy costs = 0.625 (BNB 0.075% + 0.05%), cash = 1499.375
             ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 500.0, 50000.0)
 
-            # Partial sell: 0.004 BTC at 55000 => price PnL +20.00, entry costs 0.30, exit costs 0.33 => net +19.37
+            # Partial sell: 0.004 BTC at 55000 => price PnL +20.00, entry costs 0.25, exit costs 0.275 => net +19.475
             after_partial = json.loads(
                 ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0, quantity=0.004)
             )
-            self.assertEqual(after_partial["availableCash"], 1718.92)
+            self.assertAlmostEqual(after_partial["availableCash"], 1719.1, places=2)
             self.assertEqual(len(after_partial["openPositions"]), 1)
             self.assertAlmostEqual(after_partial["openPositions"][0]["quantity"], 0.006, places=8)
-            self.assertAlmostEqual(after_partial["realizedPnlTotal"], 19.37, places=4)
+            self.assertAlmostEqual(after_partial["realizedPnlTotal"], 19.475, places=4)
             self.assertTrue(after_partial["invariant"]["balanced"])
 
             # Over-sell MUST be rejected without mutating DB
             with self.assertRaises(ValueError):
                 ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 55000.0, quantity=0.01)
 
-            # Full close remaining 0.006 BTC at 52000 => price PnL +12.00, entry costs 0.45, exit costs 0.468 => net +11.082
-            # Total net realized PnL = 19.37 + 11.082 = 30.452 == final cash (2030.452) - initial (2000.0)
+            # Full close remaining 0.006 BTC at 52000 => price PnL +12.00, entry costs 0.375, exit costs 0.39 => net +11.235
+            # Total net realized PnL = 19.475 + 11.235 = 30.71 == final cash (2030.71) - initial (2000.0)
             after_close = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 52000.0))
             self.assertEqual(len(after_close["openPositions"]), 0)
             self.assertEqual(after_close["closedPositionsCount"], 1)
             self.assertEqual(after_close["fillsCount"], 3)
-            self.assertAlmostEqual(after_close["availableCash"], 2030.45, places=2)
-            self.assertAlmostEqual(after_close["realizedPnlTotal"], 30.452, places=4)
+            self.assertAlmostEqual(after_close["availableCash"], 2030.71, places=2)
+            self.assertAlmostEqual(after_close["realizedPnlTotal"], 30.71, places=4)
             self.assertAlmostEqual(
                 after_close["realizedPnlTotal"],
                 after_close["availableCash"] - after_close["initialBalance"],
@@ -231,9 +231,10 @@ class TestTiEnginePython(unittest.TestCase):
             closed = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 46923.99))
             self.assertEqual(closed["fillsCount"], 22)
             self.assertEqual(closed["closedPositionsCount"], 2)
-            self.assertEqual(closed["availableCash"], 9970.0)
-            self.assertEqual(closed["totalCosts"], 30.0)
-            self.assertEqual(closed["realizedPnlTotal"], -30.0)
+            # 10,000 USDT comprados y vendidos al mismo precio con BNB (0.25% ida/vuelta) = 25.00 USDT coste
+            self.assertEqual(closed["availableCash"], 9975.0)
+            self.assertEqual(closed["totalCosts"], 25.0)
+            self.assertEqual(closed["realizedPnlTotal"], -25.0)
             self.assertTrue(closed["invariant"]["balanced"])
             self.assertEqual(closed["invariant"]["difference"], 0.0)
 
@@ -299,7 +300,7 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertEqual(sup["execution"], "NOT_AUTHORIZED")
         self.assertFalse(sup["canExecuteRealOrders"])
         self.assertEqual(len(sup["agents"]), 6)
-        self.assertTrue(sup["costEdgeOk"])  # ATR 0.60% >= 1.5 * 0.30%
+        self.assertTrue(sup["costEdgeOk"])  # ATR 0.60% >= 1.5 * 0.25% (BNB)
 
     def test_reset_paper_account_clears_history_and_audits(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -352,7 +353,7 @@ class TestTiEnginePython(unittest.TestCase):
         eval_res = ti_evaluation.evaluate_walk_forward(candles, fast=9, slow=21)
         self.assertTrue(eval_res["holdoutLocked"])
         self.assertIn(eval_res["strategyStatus"], ("testing", "rejected"))
-        self.assertEqual(eval_res["roundTripCostPct"], 0.3)
+        self.assertEqual(eval_res["roundTripCostPct"], 0.25)
         self.assertGreater(eval_res["splits"]["in_sample"]["trades"], 0)
 
         # Ensure flat/choppy losing series is strictly REJECTED
@@ -407,7 +408,7 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertTrue(verified["ok"])
             self.assertEqual(set(verified["databases"].keys()), {"paper", "evidence", "security"})
 
-            # Reset live wallet to 2500.0, then restore and confirm exact recovery of 9499.25 + 1 fill
+            # Reset live wallet to 2500.0, then restore and confirm exact recovery of 9499.38 (BNB) + 1 fill
             ti_engine.reset_paper_account(db_dir, 2500.0)
             wiped = json.loads(ti_engine.get_paper_summary(db_dir))
             self.assertEqual(wiped["availableCash"], 2500.0)
@@ -418,7 +419,7 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertTrue(restored["preRestoreSaved"])
 
             after = json.loads(ti_engine.get_paper_summary(db_dir))
-            self.assertEqual(after["availableCash"], 9499.25)
+            self.assertAlmostEqual(after["availableCash"], 9499.38, places=2)
             self.assertEqual(after["fillsCount"], 1)
             self.assertTrue(after["invariant"]["balanced"])
 
@@ -440,7 +441,7 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertFalse(bad_restore["ok"])
 
             still_intact = json.loads(ti_engine.get_paper_summary(db_dir))
-            self.assertEqual(still_intact["availableCash"], 9499.25)
+            self.assertAlmostEqual(still_intact["availableCash"], 9499.38, places=2)
 
     def test_build_chart_series_alignment(self):
         empty = ti_engine.build_chart_series([])
@@ -884,8 +885,8 @@ class TestTiEnginePython(unittest.TestCase):
         self.assertEqual(plan["stopPrice"], 48500.0)
         self.assertEqual(plan["tp1Price"], 52000.0)
         self.assertEqual(plan["tp2Price"], 53000.0)
-        # Cost = 150 USDT round trip -> net RR TP2 = (3000-150)/(1500+150) = 2850/1650 = 1.73
-        self.assertAlmostEqual(plan["netRrToTp2"], round(2850.0 / 1650.0, 2), places=2)
+        # BNB cost = 125 USDT round trip (0.25%) -> net RR TP2 = (3000-125)/(1500+125) = 2875/1625 = 1.77
+        self.assertAlmostEqual(plan["netRrToTp2"], round(2875.0 / 1625.0, 2), places=2)
         self.assertLess(plan["netRrToTp2"], 2.0)  # Strictly lower than gross 2.0 RR
         self.assertEqual(plan["suggestedNotionalUsdt"], 2500.0)
         self.assertTrue(plan["cappedByPairLimit"])
@@ -1264,7 +1265,9 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertTrue(buy_fresh["ok"])
             self.assertFalse(buy_fresh["quoteStale"])
             self.assertEqual(buy_fresh["estimatedQty"], 0.01)
-            self.assertEqual(buy_fresh["totalDebit"], 500.75)  # 0.15% entry cost
+            self.assertEqual(buy_fresh["feeProfile"], "bnb")
+            self.assertEqual(buy_fresh["roundTripCostPct"], 0.25)
+            self.assertAlmostEqual(buy_fresh["totalDebit"], round(500.625, 2), places=2)  # 0.125% entry cost (BNB)
 
             buy_stale = json.loads(
                 ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "buy", 500.0, 50000.0, quote_age_seconds=900)
@@ -1273,13 +1276,13 @@ class TestTiEnginePython(unittest.TestCase):
             self.assertIn("15.0 min", buy_stale["staleMessage"])
 
             ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
-            # Same-price sell preview MUST show exact -3.00 USDT round-trip cost (-0.30%)
+            # Same-price sell preview MUST show exact -2.50 USDT round-trip cost (-0.25% with BNB)
             sell_same = json.loads(
                 ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "sell", 1.0, 50000.0, quote_age_seconds=45)
             )
             self.assertTrue(sell_same["ok"])
             self.assertFalse(sell_same["quoteStale"])
-            self.assertAlmostEqual(sell_same["estimatedNetPnl"], -3.0, places=2)
+            self.assertAlmostEqual(sell_same["estimatedNetPnl"], -2.5, places=2)
 
     def test_paper_open_positions_breakeven_and_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1313,6 +1316,196 @@ class TestTiEnginePython(unittest.TestCase):
             # Closing at exact break-even price yields ≈ 0.00 USDT net realized PnL
             closed = json.loads(ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", be, None))
             self.assertAlmostEqual(closed["realizedPnlTotal"], 0.0, places=2)
+
+    def test_local_storage_report_and_safe_pruning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_dir = os.path.join(tmp, "sqlite")
+            bk_dir = os.path.join(tmp, "backups")
+            ti_engine.initialize_and_diagnose(db_dir)
+            ti_engine.create_paper_account(db_dir, "Cartera Storage", 10000.0)
+            ti_engine.execute_paper_buy_cycle(db_dir, "BTC/USDT", 500.0, 50000.0)
+
+            # Seed 25 audit events + 15 job executions (including 1 active 'running' job that MUST survive!)
+            sec = ti_engine._open_db(db_dir, "security")
+            try:
+                ti_engine._ensure_default_jobs(sec, "2026-01-01T00:00:00+00:00")
+                for i in range(25):
+                    sec.execute(
+                        "INSERT INTO audit_events (id, timestamp, category, severity, message, detail) VALUES (?, ?, 'test', 'info', ?, '')",
+                        (f"aud-{i:03d}", f"2026-01-01T00:{i:02d}:00+00:00", f"evt {i}"),
+                    )
+                for i in range(14):
+                    sec.execute(
+                        "INSERT INTO job_executions (id, job_id, kind, trigger_source, status, started_at, summary) VALUES (?, 'job-lightweight-check', 'lightweight_check', 'manual', 'completed', ?, 'ok')",
+                        (f"exe-{i:03d}", f"2026-01-01T01:{i:02d}:00+00:00"),
+                    )
+                sec.execute(
+                    "INSERT INTO job_executions (id, job_id, kind, trigger_source, status, started_at, summary) VALUES ('exe-run', 'job-lightweight-check', 'lightweight_check', 'workmanager', 'running', '2025-12-01T00:00:00+00:00', 'activa')"
+                )
+                sec.commit()
+            finally:
+                sec.close()
+
+            rep_before = json.loads(ti_engine.get_local_storage_report(db_dir, bk_dir))
+            self.assertGreater(rep_before["totalDbBytes"], 0)
+            self.assertEqual(rep_before["counts"]["paperFills"], 1)
+            self.assertGreaterEqual(rep_before["counts"]["auditEvents"], 25)
+            self.assertEqual(rep_before["counts"]["jobExecutions"], 15)
+
+            pruned = json.loads(ti_engine.prune_old_security_logs(db_dir, keep_executions=10, keep_audits=20))
+            self.assertTrue(pruned["ok"])
+            self.assertEqual(pruned["integrity"], "ok")
+            # 4 oldest completed executions deleted; 10 newest + 1 old 'running' remain = 11
+            self.assertEqual(pruned["deletedExecutions"], 4)
+            self.assertEqual(pruned["remainingExecutions"], 11)
+            self.assertGreater(pruned["deletedAudits"], 0)
+
+            # Verify 'running' row and paper.db fill are completely untouched
+            sec_after = ti_engine._open_db(db_dir, "security")
+            try:
+                still_running = sec_after.execute("SELECT COUNT(*) FROM job_executions WHERE id = 'exe-run'").fetchone()[0]
+                self.assertEqual(still_running, 1)
+            finally:
+                sec_after.close()
+            rep_after = json.loads(ti_engine.get_local_storage_report(db_dir, bk_dir))
+            self.assertEqual(rep_after["counts"]["paperFills"], 1)
+
+    def test_fee_profile_bnb_and_standard_switch(self):
+        try:
+            default_fp = json.loads(ti_engine.get_fee_profile())
+            self.assertEqual(default_fp["feeProfile"], "bnb")
+            self.assertAlmostEqual(default_fp["commissionRatePct"], 0.075, places=4)
+            self.assertAlmostEqual(default_fp["roundTripCostPct"], 0.25, places=3)
+
+            with self.assertRaises(ValueError):
+                ti_engine.set_fee_profile("vip99")
+
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "Cartera Tarifas", 10000.0)
+
+                prev_bnb = json.loads(
+                    ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "buy", 1000.0, 50000.0)
+                )
+                self.assertEqual(prev_bnb["feeProfile"], "bnb")
+                self.assertAlmostEqual(prev_bnb["estimatedFee"], 0.75, places=4)
+                self.assertAlmostEqual(prev_bnb["estimatedSlippage"], 0.50, places=4)
+                self.assertAlmostEqual(prev_bnb["totalDebit"], 1001.25, places=2)
+
+                std_fp = json.loads(ti_engine.set_fee_profile("standard"))
+                self.assertEqual(std_fp["feeProfile"], "standard")
+                self.assertAlmostEqual(std_fp["commissionRatePct"], 0.1, places=4)
+                self.assertAlmostEqual(std_fp["roundTripCostPct"], 0.3, places=3)
+
+                prev_std = json.loads(
+                    ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "buy", 1000.0, 50000.0)
+                )
+                self.assertEqual(prev_std["feeProfile"], "standard")
+                self.assertAlmostEqual(prev_std["estimatedFee"], 1.0, places=4)
+                self.assertAlmostEqual(prev_std["totalDebit"], 1001.50, places=2)
+
+                plan_std = ti_engine.compute_paper_risk_plan(50000.0, 500.0)
+                self.assertEqual(plan_std["roundTripCostPct"], 0.3)
+
+                diag = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+                self.assertIn("Binance Spot estándar", diag)
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
+    def test_risk_plan_net_percentages_and_agent_scenario_summary(self):
+        try:
+            ti_engine.set_fee_profile("bnb")
+            rp_bnb = ti_engine.compute_paper_risk_plan(50000.0, 200.0, account_equity=10000.0)
+            self.assertIsNotNone(rp_bnb)
+            self.assertEqual(rp_bnb["feeProfile"], "bnb")
+            self.assertEqual(rp_bnb["roundTripCostPct"], 0.25)
+            # SL bruto = -0.60%, neto con BNB (-0.25%) = -0.85%
+            self.assertAlmostEqual(rp_bnb["grossSlPct"], -0.6, places=2)
+            self.assertAlmostEqual(rp_bnb["netSlPct"], -0.85, places=2)
+            # TP1 bruto = +0.80%, neto = +0.55%; TP2 bruto = +1.20%, neto = +0.95%
+            self.assertAlmostEqual(rp_bnb["netTp1Pct"], 0.55, places=2)
+            self.assertAlmostEqual(rp_bnb["netTp2Pct"], 0.95, places=2)
+            self.assertGreater(rp_bnb["breakevenPrice"], 50000.0)
+            self.assertAlmostEqual(rp_bnb["breakevenPct"], 0.25, places=2)
+            self.assertEqual(rp_bnb["riskRewardVerdict"], "ESTRECHO")
+
+            mock_tf = {
+                "4h": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "RANGING", "indicators": {"atr14": 800.0}},
+                "1h": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BEARISH", "indicators": {"atr14": 400.0}},
+                "15m": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BEARISH", "indicators": {"rsi14": 41.8, "ema20": 49900.0, "ema50": 50100.0, "atr14": 200.0}},
+                "5m": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BEARISH", "indicators": {"atr14": 150.0}},
+            }
+            sup = ti_engine.build_live_six_agent_report("BTC/USDT", mock_tf)
+            self.assertEqual(sup["decision"], "WAIT")
+            self.assertEqual(sup["execution"], "NOT_AUTHORIZED")
+            self.assertIn("BNB", sup["scenarioSummary"])
+            self.assertIn("SL neto -0.85%", sup["scenarioSummary"])
+            self.assertIn("TP2 neto +0.95%", sup["scenarioSummary"])
+            self.assertIn("4h=RANGING", sup["scenarioSummary"])
+
+            # Verify switching to standard fee increases net loss / lowers net gain by 0.05%
+            ti_engine.set_fee_profile("standard")
+            rp_std = ti_engine.compute_paper_risk_plan(50000.0, 200.0, account_equity=10000.0)
+            self.assertEqual(rp_std["feeProfile"], "standard")
+            self.assertAlmostEqual(rp_std["netSlPct"], -0.90, places=2)
+            self.assertAlmostEqual(rp_std["netTp2Pct"], 0.90, places=2)
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
+    def test_fixed_commission_cost_hurdle_gate_buy_sell_and_risk_plan(self):
+        try:
+            ti_engine.set_fee_profile("bnb")
+            # Tiny ATR (50 on 50000 = 0.10%, TP1 = +0.20% < 0.25% BNB) MUST fail clearsFixedCostsTp1 and passesCostGate
+            low_rp = ti_engine.compute_paper_risk_plan(50000.0, 50.0, account_equity=10000.0)
+            self.assertFalse(low_rp["clearsFixedCostsTp1"])
+            self.assertFalse(low_rp["passesCostGate"])
+            self.assertIn("BLOQUEADO", low_rp["costGateReason"])
+
+            mock_low_tf = {
+                "4h": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"atr14": 500.0}},
+                "1h": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"atr14": 200.0}},
+                "15m": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"rsi14": 60.0, "ema20": 50010.0, "ema50": 49900.0, "atr14": 50.0}},
+                "5m": {"freshnessOk": True, "integrityOk": True, "gaps": 0, "lastClose": 50000.0, "bias": "BULLISH", "indicators": {"atr14": 40.0}},
+            }
+            sup = ti_engine.build_live_six_agent_report("BTC/USDT", mock_low_tf)
+            riesgo_agent = next(a for a in sup["agents"] if a["id"] == "riesgo")
+            self.assertFalse(riesgo_agent["ok"])
+            self.assertIn("BLOQUEADO", riesgo_agent["detail"])
+
+            # Valid larger ATR (200 on 50000 = 0.40%) still blocked if RR neto < 1.20
+            mid_rp = ti_engine.compute_paper_risk_plan(50000.0, 200.0, account_equity=10000.0)
+            self.assertTrue(mid_rp["clearsFixedCostsTp1"])
+            self.assertFalse(mid_rp["passesCostGate"])
+
+            # Healthy ATR (1000 on 50000 = 2.0%) passes cost gate
+            ok_rp = ti_engine.compute_paper_risk_plan(50000.0, 1000.0, account_equity=10000.0)
+            self.assertTrue(ok_rp["passesCostGate"])
+            self.assertIn("OK:", ok_rp["costGateReason"])
+
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "Cost Gate", 10000.0)
+
+                buy_prev = json.loads(ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "buy", 1000.0, 50000.0))
+                self.assertGreater(buy_prev["breakevenPrice"], 50000.0)
+                self.assertAlmostEqual(buy_prev["minMovePct"], 0.25, places=2)
+                self.assertIn("Para no perder", buy_prev["costNotice"])
+
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+                # +0.15% gross gain (50075) is BELOW 0.25% BNB round-trip cost -> TRAMPA DE COMISIÓN
+                trap_prev = json.loads(ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "sell", 1.0, 50075.0))
+                self.assertGreater(trap_prev["grossPricePnl"], 0.0)
+                self.assertLess(trap_prev["estimatedNetPnl"], 0.0)
+                self.assertFalse(trap_prev["clearsFixedCosts"])
+                self.assertIn("TRAMPA DE COMISIÓN", trap_prev["costWarning"])
+
+                # +0.50% gross gain (50250) clears 0.25% BNB round-trip cost
+                win_prev = json.loads(ti_engine.compute_paper_order_preview(tmp, "BTC/USDT", "sell", 1.0, 50250.0))
+                self.assertTrue(win_prev["clearsFixedCosts"])
+                self.assertGreater(win_prev["estimatedNetPnl"], 0.0)
+                self.assertIn("OK: supera costes fijos", win_prev["costWarning"])
+        finally:
+            ti_engine.set_fee_profile("bnb")
 
 
 if __name__ == "__main__":

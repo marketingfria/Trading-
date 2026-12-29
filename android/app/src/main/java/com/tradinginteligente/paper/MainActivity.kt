@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var evidenceText: TextView
     private lateinit var backupText: TextView
     private lateinit var auditText: TextView
+    private lateinit var storageText: TextView
     private lateinit var historyText: TextView
     private lateinit var pairJournalText: TextView
     private lateinit var scannerText: TextView
@@ -69,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private val evalTfButtons = mutableMapOf<String, Button>()
     private val buySizeButtons = mutableMapOf<Double, Button>()
     private val sellPctButtons = mutableMapOf<Double, Button>()
+    private val feeProfileButtons = mutableMapOf<String, Button>()
     private val lastLivePrices = mutableMapOf<String, Double>()
     private val lastLivePriceAtMs = mutableMapOf<String, Long>()
     private val lastBreakevenByPair = mutableMapOf<String, Double>()
@@ -80,6 +82,8 @@ class MainActivity : AppCompatActivity() {
     private var selectedEvalTf: String = "1h"
     private var selectedBuyUsdt: Double = 500.0
     private var selectedSellFraction: Double = 1.0
+    private var selectedFeeProfile: String = "bnb"
+    private var pythonFeeSynced: Boolean = false
     private var selectedAlertDir: String = "above"
     private var fullJobEnabled: Boolean = true
     private var showRiskLevelsOnChart: Boolean = true
@@ -227,6 +231,16 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#334155"))
             setLineSpacing(5f, 1.0f)
+            setTextIsSelectable(true)
+        }
+
+        storageText = TextView(this).apply {
+            text = "ALMACENAMIENTO LOCAL · Calculando..."
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#475569"))
+            setLineSpacing(4f, 1.0f)
+            setPadding(0, dp(6f), 0, dp(4f))
             setTextIsSelectable(true)
         }
 
@@ -426,6 +440,30 @@ class MainActivity : AppCompatActivity() {
             sellPctRow.addView(btn)
         }
 
+        val feeProfileRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        listOf("bnb" to "Comisión BNB (0,075%)", "standard" to "Estándar (0,10%)").forEachIndexed { idx, (key, label) ->
+            val btn = Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 11.5f
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (idx == 0) rightMargin = dp(6f)
+                }
+                setOnClickListener { selectFeeProfile(key) }
+            }
+            feeProfileButtons[key] = btn
+            feeProfileRow.addView(btn)
+        }
+
         val diagBtn = makeButton("Diagnóstico SQLite y 6 agentes", "#0F172A") { runLocalEngine() }
         marketBtn = makeButton("Analizar $selectedPair (4h · 1h · 15m · 5m)", "#1D4ED8") { runLiveAnalysis() }
         scanBtn = makeButton("Escanear 3 pares (BTC · ETH · SOL)", "#0369A1") { runMultiPairScan() }
@@ -598,7 +636,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(makeSpacer(dp(10f)))
         root.addView(makeCollapsibleSection("Automatización WorkManager", listOf(automationText, lightJobBtn, fullJobBtn, autoCfgRow), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
-        root.addView(makeCollapsibleSection("Auditoría y eventos recientes", listOf(auditText), initiallyExpanded = false))
+        val pruneBtn = makeButton("Limpiar registros antiguos (security.db)", "#64748B") { confirmPruneSecurityLogs() }
+        root.addView(makeCollapsibleSection("Auditoría y eventos recientes", listOf(storageText, pruneBtn, auditText), initiallyExpanded = false))
         root.addView(makeSpacer(dp(10f)))
         val copyCsvBtn = makeButton("Copiar historial CSV PAPER", "#0F766E") { copyPaperCsv() }
         root.addView(makeCollapsibleSection("Historial de fills PAPER", listOf(equityCurveView, pairJournalText, historyText, copyCsvBtn), initiallyExpanded = false))
@@ -608,6 +647,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(diagBtn)
         root.addView(makeSpacer(dp(8f)))
         root.addView(createPaperBtn)
+        root.addView(makeSpacer(dp(8f)))
+        root.addView(feeProfileRow)
         root.addView(makeSpacer(dp(8f)))
         root.addView(buySizeRow)
         root.addView(makeSpacer(dp(6f)))
@@ -625,6 +666,7 @@ class MainActivity : AppCompatActivity() {
         refreshPairButtons()
         refreshTimeframeButtons()
         refreshEvalTfButtons()
+        refreshFeeProfileButtons()
         refreshBuySizeButtons()
         refreshSellPctButtons()
         refreshAlertDirButtons()
@@ -655,6 +697,8 @@ class MainActivity : AppCompatActivity() {
         if (sellFractions.any { kotlin.math.abs(it - sell) < 0.001 }) {
             selectedSellFraction = sellFractions.first { kotlin.math.abs(it - sell) < 0.001 }
         }
+        val fee = prefs.getString("feeProfile", selectedFeeProfile)
+        if (fee == "bnb" || fee == "standard") selectedFeeProfile = fee
         showRiskLevelsOnChart = prefs.getBoolean("showRiskLevels", true)
     }
 
@@ -665,8 +709,45 @@ class MainActivity : AppCompatActivity() {
             .putString("evalTf", selectedEvalTf)
             .putFloat("buyUsdt", selectedBuyUsdt.toFloat())
             .putFloat("sellFrac", selectedSellFraction.toFloat())
+            .putString("feeProfile", selectedFeeProfile)
             .putBoolean("showRiskLevels", showRiskLevelsOnChart)
             .apply()
+    }
+
+    private fun selectFeeProfile(profile: String) {
+        if (profile != "bnb" && profile != "standard") return
+        selectedFeeProfile = profile
+        pythonFeeSynced = false
+        savePrefs()
+        refreshFeeProfileButtons()
+        Thread {
+            try {
+                val mod = ensurePython().getModule("ti_engine")
+                mod.callAttr("set_fee_profile", profile)
+                pythonFeeSynced = true
+                val label = if (profile == "bnb") "BNB 0,075% (-25%)" else "Estándar 0,10%"
+                runOnUiThread {
+                    lastPaperSummary?.let { renderPaperSummary(it) }
+                    Toast.makeText(this, "Comisión activa: $label por lado.", Toast.LENGTH_SHORT).show()
+                }
+            } catch (err: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Error cambiando comisión: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun refreshFeeProfileButtons() {
+        feeProfileButtons.forEach { (key, btn) ->
+            val active = key == selectedFeeProfile
+            val activeColor = if (key == "bnb") "#059669" else "#334155"
+            btn.setTextColor(if (active) Color.WHITE else Color.parseColor("#334155"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) activeColor else "#E2E8F0"))
+                cornerRadius = dp(8f).toFloat()
+            }
+        }
     }
 
     private fun selectSellFraction(frac: Double) {
@@ -884,8 +965,14 @@ class MainActivity : AppCompatActivity() {
     private fun ensurePython(): Python {
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(this))
+            pythonFeeSynced = false
         }
-        return Python.getInstance()
+        val py = Python.getInstance()
+        if (!pythonFeeSynced) {
+            py.getModule("ti_engine").callAttr("set_fee_profile", selectedFeeProfile)
+            pythonFeeSynced = true
+        }
+        return py
     }
 
     private fun dbDirPath(): String = File(filesDir, "sqlite").absolutePath
@@ -1031,10 +1118,27 @@ class MainActivity : AppCompatActivity() {
                         val rp = sup.optJSONObject("riskPlan")
                         if (rp != null && rp.optBoolean("available")) {
                             val capTag = if (rp.optBoolean("cappedByPairLimit")) " (tope 25%)" else ""
-                            append("\nREFERENCIA RIESGO PAPER (no es orden automática):\n")
-                            append("• SL 1.5×ATR: ${rp.optDouble("stopPrice")} (-${rp.optDouble("stopPct")}%)\n")
-                            append("• TP1 2×ATR: ${rp.optDouble("tp1Price")} (RR neto 1:${rp.optDouble("netRrToTp1")})\n")
-                            append("• TP2 3×ATR: ${rp.optDouble("tp2Price")} (RR neto 1:${rp.optDouble("netRrToTp2")})\n")
+                            val feeTag = if (rp.optString("feeProfile") == "standard") "Estándar" else "BNB"
+                            val netSl = rp.optDouble("netSlPct", -rp.optDouble("stopPct"))
+                            val netTp1 = rp.optDouble("netTp1Pct", 0.0)
+                            val netTp2 = rp.optDouble("netTp2Pct", 0.0)
+                            val bePx = rp.optDouble("breakevenPrice", 0.0)
+                            val bePct = rp.optDouble("breakevenPct", 0.0)
+                            val tp1Sign = if (netTp1 >= 0.0) "+" else ""
+                            val tp2Sign = if (netTp2 >= 0.0) "+" else ""
+                            val rrTag = rp.optString("riskRewardVerdict", "")
+                            append("\nREFERENCIA RIESGO PAPER ($feeTag ${rp.optDouble("roundTripCostPct")}% ida/vuelta · no es orden):\n")
+                            if (bePx > 0.0) {
+                                append("• Punto equilibrio (0% neto): $bePx (+${String.format(java.util.Locale.US, "%.3f", bePct)}%)\n")
+                            }
+                            append("• SL 1.5×ATR: ${rp.optDouble("stopPrice")} (neto ${String.format(java.util.Locale.US, "%.2f", netSl)}%)\n")
+                            append("• TP1 2×ATR: ${rp.optDouble("tp1Price")} (neto $tp1Sign${String.format(java.util.Locale.US, "%.2f", netTp1)}% · RR 1:${rp.optDouble("netRrToTp1")})\n")
+                            append("• TP2 3×ATR: ${rp.optDouble("tp2Price")} (neto $tp2Sign${String.format(java.util.Locale.US, "%.2f", netTp2)}% · RR 1:${rp.optDouble("netRrToTp2")}${if (rrTag.isNotEmpty()) " · $rrTag" else ""})\n")
+                            val costGateReason = rp.optString("costGateReason", "")
+                            if (costGateReason.isNotEmpty()) {
+                                val gateTag = if (rp.optBoolean("passesCostGate")) "APROBADA" else "BLOQUEADA"
+                                append("• Compuerta costes fijos [$gateTag]: $costGateReason\n")
+                            }
                             append("• Tamaño ref. 1% riesgo: ${rp.optDouble("suggestedNotionalUsdt")} USDT$capTag\n")
                         }
                         append("DECISIÓN: ${res.optString("decision")} (${res.optString("execution")})")
@@ -1093,7 +1197,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 val stale = preview.optBoolean("quoteStale", false)
                 val previewLine = if (preview.optBoolean("ok")) {
-                    "Cantidad est.: ${preview.optDouble("estimatedQty")} · Costes: ${(preview.optDouble("estimatedFee") + preview.optDouble("estimatedSlippage"))} USDT · Total débito: ${preview.optDouble("totalDebit")} USDT"
+                    val notice = preview.optString("costNotice", "")
+                    val noticeSuffix = if (notice.isNotEmpty()) "\n$notice" else ""
+                    "Cantidad est.: ${preview.optDouble("estimatedQty")} · Costes: ${(preview.optDouble("estimatedFee") + preview.optDouble("estimatedSlippage"))} USDT · Total débito: ${preview.optDouble("totalDebit")} USDT$noticeSuffix"
                 } else {
                     ""
                 }
@@ -1181,14 +1287,21 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
                 val stale = preview.optBoolean("quoteStale", false)
-                if (frac >= 0.999 || stale) {
+                val feeTrap = !preview.optBoolean("clearsFixedCosts", true) && preview.optDouble("grossPricePnl", 0.0) > 0.0
+                if (frac >= 0.999 || stale || feeTrap) {
                     val pctTxt = if (frac >= 0.999) "100%" else "${(frac * 100).toInt()}%"
-                    val title = if (stale && frac < 0.999) "Cotización atrasada ($pair)" else "Confirmar cierre $pctTxt ($pair)"
+                    val title = when {
+                        feeTrap -> "Alerta de comisión ($pair)"
+                        stale && frac < 0.999 -> "Cotización atrasada ($pair)"
+                        else -> "Confirmar cierre $pctTxt ($pair)"
+                    }
                     val staleLine = if (stale) "\n\n⚠ ${preview.optString("staleMessage")}" else ""
+                    val costWarn = preview.optString("costWarning", "")
+                    val costWarnLine = if (costWarn.isNotEmpty()) "\n\n$costWarn" else ""
                     val msg = "Cantidad: ${preview.optDouble("estimatedQty")} @ $refPrice USDT\n" +
                         "Costes salida: ${(preview.optDouble("estimatedFee") + preview.optDouble("estimatedSlippage"))} USDT\n" +
                         "Crédito neto est.: ${preview.optDouble("netCredit")} USDT\n" +
-                        "PnL neto est. (ida/vuelta): ${preview.optDouble("estimatedNetPnl")} USDT$staleLine\n\n¿Continuar?"
+                        "PnL neto est. (ida/vuelta): ${preview.optDouble("estimatedNetPnl")} USDT$costWarnLine$staleLine\n\n¿Continuar?"
                     runOnUiThread {
                         AlertDialog.Builder(this)
                             .setTitle(title)
@@ -1375,7 +1488,8 @@ class MainActivity : AppCompatActivity() {
         val eq = paper.getJSONObject("invariant")
         val pos = paper.getJSONArray("openPositions")
         val cash = paper.optDouble("availableCash", 0.0)
-        val costRate = 0.0015 // comisión 0.10% + deslizamiento 0.05% por lado
+        val feeRate = if (selectedFeeProfile == "standard") 0.001 else 0.00075
+        val costRate = feeRate + 0.0005 // comisión Binance + deslizamiento 0.05% por lado
         var totalMv = 0.0
         var totalExitCost = 0.0
         var totalUnrealized = 0.0
@@ -1413,6 +1527,8 @@ class MainActivity : AppCompatActivity() {
                 append("Patrimonio est. (tras salida): ${String.format(java.util.Locale.US, "%.2f", estEquity)} USDT (flotante ${sign}${String.format(java.util.Locale.US, "%.2f", totalUnrealized)})\n")
             }
             append("Costes acumulados: ${paper.optDouble("totalCosts")} USDT · PnL realizado: ${paper.optDouble("realizedPnlTotal")} USDT\n")
+            val feeLabel = if (selectedFeeProfile == "standard") "Estándar 0,10% (0,30% ida/vuelta)" else "BNB 0,075% (0,25% ida/vuelta)"
+            append("Tarifa Binance: $feeLabel · desliz. 0,05%/lado\n")
             append("Fills: ${paper.optInt("fillsCount")} · Abiertas: ${pos.length()} · Cerradas: ${paper.optInt("closedPositionsCount")}\n")
             if (posLines.isNotEmpty()) append(posLines.toString())
             append("Ecuación contable: ${if (eq.optBoolean("balanced")) "CUADRADA" else "ERROR"} (dif ${eq.optDouble("difference")})")
@@ -1554,6 +1670,65 @@ class MainActivity : AppCompatActivity() {
             lines.append("  ${e.optString("message")}\n")
         }
         auditText.text = lines.toString().trim()
+        refreshStorageSummary()
+    }
+
+    private fun refreshStorageSummary() {
+        Thread {
+            try {
+                val rep = JSONObject(
+                    ensurePython().getModule("ti_engine")
+                        .callAttr("get_local_storage_report", dbDirPath(), backupDirPath())
+                        .toString()
+                )
+                val cnt = rep.optJSONObject("counts") ?: JSONObject()
+                val dbs = rep.optJSONObject("dbBytes") ?: JSONObject()
+                val paperKb = String.format(java.util.Locale.US, "%.1f", dbs.optLong("paper", 0L) / 1024.0)
+                val evKb = String.format(java.util.Locale.US, "%.1f", dbs.optLong("evidence", 0L) / 1024.0)
+                val secKb = String.format(java.util.Locale.US, "%.1f", dbs.optLong("security", 0L) / 1024.0)
+                val hint = if (rep.optBoolean("needsPruning", false)) " · Recomendado limpiar" else ""
+                val textOut = "ESPACIO LOCAL: ${rep.optDouble("totalKb")} KB$hint\n" +
+                    "paper ${paperKb}KB (${cnt.optInt("paperFills")} fills) · evidence ${evKb}KB (${cnt.optInt("evidenceSplits")} splits) · security ${secKb}KB (${cnt.optInt("auditEvents")} evt / ${cnt.optInt("jobExecutions")} ejec)"
+                runOnUiThread {
+                    storageText.text = textOut
+                    storageText.setTextColor(
+                        Color.parseColor(if (rep.optBoolean("needsPruning", false)) "#B45309" else "#475569")
+                    )
+                }
+            } catch (_: Exception) {
+                // Silencioso para no interrumpir la UI
+            }
+        }.start()
+    }
+
+    private fun confirmPruneSecurityLogs() {
+        AlertDialog.Builder(this)
+            .setTitle("Limpiar registros antiguos")
+            .setMessage("Se conservarán los últimos 150 eventos de auditoría y las últimas 100 ejecuciones (y cualquier tarea activa). Tus datos PAPER y evidencias Walk-Forward no se tocan. ¿Continuar?")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Limpiar") { _, _ ->
+                Thread {
+                    try {
+                        val mod = ensurePython().getModule("ti_engine")
+                        val dbDir = dbDirPath()
+                        val res = JSONObject(mod.callAttr("prune_old_security_logs", dbDir, 100, 150).toString())
+                        val aud = JSONObject(mod.callAttr("get_audit_log_summary", dbDir, 12).toString())
+                        runOnUiThread {
+                            renderAuditSummary(aud)
+                            Toast.makeText(
+                                this,
+                                "Poda OK: ${res.optInt("deletedExecutions")} ejec. y ${res.optInt("deletedAudits")} evt. eliminados.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    } catch (err: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "Error limpiando registros: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+            .show()
     }
 
     private fun runWalkForwardEval() {

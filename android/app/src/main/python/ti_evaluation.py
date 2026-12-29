@@ -2,7 +2,7 @@
 Evaluador Walk-Forward puro (IS / OOS / Holdout) en Python 3.11 sin dependencias externas.
 - Partición estrictamente cronológica: 60% in_sample, 20% out_of_sample, 20% holdout.
 - Ejecución sin lookahead: la señal se calcula al cierre de la vela i y se ejecuta en apertura de i+1.
-- Costes reales simulados en entrada y salida (comisión 0.10% + deslizamiento 0.05% por lado).
+- Costes reales simulados en entrada y salida (comisión Binance BNB 0.075% + deslizamiento 0.05% por lado por defecto).
 - Holdout se evalúa en solo lectura y nunca se usa para ajustar ni seleccionar parámetros.
 """
 
@@ -247,7 +247,7 @@ def simulate_ema_crossover_split(
     candles: list[dict[str, Any]],
     fast: int = 9,
     slow: int = 21,
-    commission_rate: float = 0.001,
+    commission_rate: float = 0.00075,
     slippage_rate: float = 0.0005,
 ) -> dict[str, Any]:
     """Simula cruce EMA fast/slow long-only sin lookahead y con costes de entrada/salida."""
@@ -275,7 +275,7 @@ def simulate_rsi_mean_reversion_split(
     period: int = 14,
     entry_level: float = 30.0,
     exit_level: float = 55.0,
-    commission_rate: float = 0.001,
+    commission_rate: float = 0.00075,
     slippage_rate: float = 0.0005,
 ) -> dict[str, Any]:
     """Reversión a la media long-only: entra cuando RSI recupera sobre entry_level y sale al llegar a exit_level."""
@@ -300,7 +300,7 @@ def simulate_bollinger_breakout_split(
     candles: list[dict[str, Any]],
     period: int = 20,
     mult: float = 2.0,
-    commission_rate: float = 0.001,
+    commission_rate: float = 0.00075,
     slippage_rate: float = 0.0005,
 ) -> dict[str, Any]:
     """Ruptura de Bollinger long-only: entra al cerrar sobre banda superior y sale bajo la media central."""
@@ -375,7 +375,7 @@ def evaluate_walk_forward(
     candles: list[dict[str, Any]],
     fast: int = 9,
     slow: int = 21,
-    commission_rate: float = 0.001,
+    commission_rate: float = 0.00075,
     slippage_rate: float = 0.0005,
 ) -> dict[str, Any]:
     """Evalúa la misma estrategia EMA sin ajustar parámetros en IS, OOS y Holdout."""
@@ -397,7 +397,7 @@ def evaluate_walk_forward(
 
 def evaluate_strategy_suite(
     candles: list[dict[str, Any]],
-    commission_rate: float = 0.001,
+    commission_rate: float = 0.00075,
     slippage_rate: float = 0.0005,
 ) -> dict[str, Any]:
     """

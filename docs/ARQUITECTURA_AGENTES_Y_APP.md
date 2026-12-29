@@ -1,6 +1,6 @@
 # Arquitectura Oficial — Trading Inteligente (Agentes y Aplicación Completa)
 
-**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10030`)
+**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10034`)
 **Plataforma:** Android nativo (Kotlin + Chaquopy + Python 3.11 + SQLite ×3 + WorkManager), con soporte de 32 bits (`armeabi-v7a`, verificado en Infinix X6525B · Android 13) y 64 bits (`arm64-v8a`, `x86_64`).
 **Regla fundamental:** **Modo `PAPER` exclusivamente.** Sin dinero real, sin claves privadas de exchanges, sin ejecución de órdenes reales (`allowsRealOrders = false`) y sin dependencia de servidor remoto para la lógica principal.
 
@@ -49,8 +49,8 @@ Ningún agente puede ejecutar órdenes ni saltarse a otro. Cada uno evalúa una 
    - Mientras no exista una estrategia aprobada, **mantiene todas deshabilitadas**.
 
 5. **Agente `riesgo` (Costes reales simulados y límites)**
-   - Compara la volatilidad actual (**`ATR14 %`** sobre el cierre de 15m) frente al **coste ida/vuelta simulado (`0.300 %`)**: comisión `0.10 %` + deslizamiento `0.05 %` al entrar, y `0.10 %` + `0.05 %` al salir.
-   - Marca **`OK`** solo si `ATR14 % >= 1.5 × coste` (`≥ 0.450 %`); si no, advierte **`ESTRECHO`** porque los costes comerían el margen.
+   - Compara la volatilidad actual (**`ATR14 %`** sobre el cierre de 15m) frente al **coste ida/vuelta simulado**: por defecto con **descuento BNB (`0.250 %`)** —comisión `0.075 %` + deslizamiento `0.05 %` por lado— o perfil **estándar (`0.300 %`)** —comisión `0.10 %` + deslizamiento `0.05 %` por lado—.
+   - Marca **`OK`** solo si `ATR14 % >= 1.5 × coste` (`≥ 0.375 %` con BNB o `≥ 0.450 %` estándar); si no, advierte **`ESTRECHO`** porque los costes comerían el margen.
    - En cada operación PAPER también valida efectivo disponible, par permitido y cantidad exacta en posición.
 
 6. **Agente `supervisor` (Árbitro final *fail-closed*)**
@@ -67,7 +67,7 @@ Cada compra o venta simulada ocurre dentro de una transacción atómica `BEGIN I
 ```text
 intención (paper_intents)
   → orden (paper_orders)
-  → fill con comisión 0.10% y deslizamiento 0.05% (paper_fills)
+  → fill con comisión Binance BNB 0.075% (o estándar 0.10%) y deslizamiento 0.05% (paper_fills)
   → apertura / aumento / reducción / cierre de posición (paper_positions)
   → verificación de ecuación contable antes de COMMIT (si descuadra → ROLLBACK)
 ```

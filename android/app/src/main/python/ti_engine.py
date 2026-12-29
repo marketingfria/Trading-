@@ -32,8 +32,50 @@ ALLOWED_PAIRS = {
     "ETH/USDT": "ETHUSDT",
     "SOL/USDT": "SOLUSDT",
 }
-COMMISSION_RATE = 0.001
-SLIPPAGE_RATE = 0.0005
+COMMISSION_RATE_STANDARD = 0.001   # Binance Spot estándar: 0.10% por lado
+COMMISSION_RATE_BNB = 0.00075      # Binance Spot pagando con BNB (-25%): 0.075% por lado
+FEE_PROFILES: dict[str, float] = {
+    "bnb": COMMISSION_RATE_BNB,
+    "standard": COMMISSION_RATE_STANDARD,
+}
+FEE_PROFILE = "bnb"
+COMMISSION_RATE = COMMISSION_RATE_BNB
+SLIPPAGE_RATE = 0.0005             # Deslizamiento conservador: 0.05% por lado
+
+
+def _fee_profile_payload() -> dict[str, Any]:
+    rt_fee_pct = round(COMMISSION_RATE * 2.0 * 100.0, 3)
+    slip_pct = round(SLIPPAGE_RATE * 100.0, 3)
+    comm_pct = round(COMMISSION_RATE * 100.0, 3)
+    rt_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2.0 * 100.0, 3)
+    label = "Binance Spot con BNB (-25%)" if FEE_PROFILE == "bnb" else "Binance Spot estándar"
+    return {
+        "feeProfile": FEE_PROFILE,
+        "label": label,
+        "commissionRate": COMMISSION_RATE,
+        "slippageRate": SLIPPAGE_RATE,
+        "sideCostRate": round(COMMISSION_RATE + SLIPPAGE_RATE, 6),
+        "commissionRatePct": comm_pct,
+        "slippageRatePct": slip_pct,
+        "roundTripFeePct": rt_fee_pct,
+        "roundTripCostPct": rt_cost_pct,
+    }
+
+
+def get_fee_profile() -> str:
+    """Devuelve el perfil activo de comisiones de Binance (bnb por defecto o standard)."""
+    return json.dumps(_fee_profile_payload(), ensure_ascii=False)
+
+
+def set_fee_profile(profile: str) -> str:
+    """Actualiza el perfil activo de comisiones en memoria ('bnb' = 0.075% o 'standard' = 0.10%)."""
+    global FEE_PROFILE, COMMISSION_RATE
+    normalized = str(profile or "").strip().lower()
+    if normalized not in FEE_PROFILES:
+        raise ValueError("Perfil de comisión no válido. Usa 'bnb' o 'standard'.")
+    FEE_PROFILE = normalized
+    COMMISSION_RATE = FEE_PROFILES[normalized]
+    return json.dumps(_fee_profile_payload(), ensure_ascii=False)
 
 APP_ID = "com.tradinginteligente.paper"
 APP_VERSION = "1.0.0"
@@ -1446,6 +1488,10 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
             lines.append(
                 f"- Desglose costes: comisiones {st_p['totalFeesUsdt']} USDT | deslizamiento {st_p['totalSlippageUsdt']} USDT"
             )
+        fp = _fee_profile_payload()
+        lines.append(
+            f"- Perfil comisiones activo: {fp['label']} ({fp['commissionRatePct']}% com. + {fp['slippageRatePct']}% desliz. = {fp['roundTripCostPct']}% ida/vuelta)"
+        )
         if hist["fills"]:
             lines.append("- Últimos fills:")
             for fl in hist["fills"]:
@@ -1566,8 +1612,11 @@ def compute_paper_risk_plan(
     price = float(last_close)
     atr = float(atr14)
     equity = max(float(account_equity), 0.0)
-    round_trip_cost_rate = (COMMISSION_RATE + SLIPPAGE_RATE) * 2.0  # 0.30%
+    cost_side = COMMISSION_RATE + SLIPPAGE_RATE
+    round_trip_cost_rate = cost_side * 2.0
     cost_abs = price * round_trip_cost_rate
+    breakeven_price = price * (1.0 + cost_side) / (1.0 - cost_side)
+    breakeven_pct = ((breakeven_price - price) / price) * 100.0
 
     sl_dist = atr * 1.5
     tp1_dist = atr * 2.0
@@ -1584,6 +1633,32 @@ def compute_paper_risk_plan(
     net_rr_tp1 = round(net_gain_at_tp1 / net_loss_at_sl, 2) if net_loss_at_sl > 0 else 0.0
     net_rr_tp2 = round(net_gain_at_tp2 / net_loss_at_sl, 2) if net_loss_at_sl > 0 else 0.0
 
+    net_sl_pct = -round((net_loss_at_sl / price) * 100.0, 2)
+    net_tp1_pct = round((net_gain_at_tp1 / price) * 100.0, 2)
+    net_tp2_pct = round((net_gain_at_tp2 / price) * 100.0, 2)
+    if net_rr_tp2 >= 1.5:
+        rr_verdict = "FAVORABLE"
+    elif net_rr_tp2 >= 1.2:
+        rr_verdict = "MODERADO"
+    else:
+        rr_verdict = "ESTRECHO"
+
+    clears_tp1 = net_gain_at_tp1 > 0.0
+    clears_tp2 = net_gain_at_tp2 > 0.0
+    min_recommended_move_pct = round(round_trip_cost_rate * 1.5 * 100.0, 3)
+    atr_pct_val = (atr / price) * 100.0
+    passes_cost_gate = (atr_pct_val >= min_recommended_move_pct) and clears_tp1 and (net_rr_tp2 >= 1.2)
+    fee_tag = "BNB" if FEE_PROFILE == "bnb" else "Estándar"
+    rt_pct_disp = round(round_trip_cost_rate * 100.0, 3)
+    if passes_cost_gate:
+        cost_gate_reason = f"OK: supera costes fijos {fee_tag} ({rt_pct_disp}%) con margen neto."
+    elif not clears_tp1:
+        cost_gate_reason = f"BLOQUEADO: TP1 ({net_tp1_pct:+.2f}%) no cubre costes fijos {fee_tag} ({rt_pct_disp}%)."
+    elif atr_pct_val < min_recommended_move_pct:
+        cost_gate_reason = f"BLOQUEADO: ATR14 {atr_pct_val:.3f}% bajo mínimo {min_recommended_move_pct}% ({fee_tag})."
+    else:
+        cost_gate_reason = f"BLOQUEADO: RR neto TP2 {net_rr_tp2} insuficiente (<1.20) frente a costes {fee_tag} ({rt_pct_disp}%)."
+
     # Tamaño sugerido arriesgando risk_pct del capital, limitado al tope de 25% por par
     risk_usdt = equity * float(risk_pct)
     stop_pct_with_costs = net_loss_at_sl / price
@@ -1594,15 +1669,30 @@ def compute_paper_risk_plan(
     return {
         "available": True,
         "reference": "LONG_EDUCATIONAL_PAPER",
+        "feeProfile": FEE_PROFILE,
         "entryPrice": round(price, 4),
         "atr14": round(atr, 4),
+        "breakevenPrice": round(breakeven_price, 4),
+        "breakevenPct": round(breakeven_pct, 3),
         "stopPrice": round(stop_price, 4),
         "stopPct": round((sl_dist / price) * 100.0, 2),
+        "grossSlPct": -round((sl_dist / price) * 100.0, 2),
+        "grossTp1Pct": round((tp1_dist / price) * 100.0, 2),
+        "grossTp2Pct": round((tp2_dist / price) * 100.0, 2),
+        "netSlPct": net_sl_pct,
+        "netTp1Pct": net_tp1_pct,
+        "netTp2Pct": net_tp2_pct,
         "tp1Price": round(tp1_price, 4),
         "tp2Price": round(tp2_price, 4),
-        "roundTripCostPct": round(round_trip_cost_rate * 100.0, 3),
+        "roundTripCostPct": rt_pct_disp,
+        "minRecommendedMovePct": min_recommended_move_pct,
+        "clearsFixedCostsTp1": clears_tp1,
+        "clearsFixedCostsTp2": clears_tp2,
+        "passesCostGate": passes_cost_gate,
+        "costGateReason": cost_gate_reason,
         "netRrToTp1": net_rr_tp1,
         "netRrToTp2": net_rr_tp2,
+        "riskRewardVerdict": rr_verdict,
         "riskAmountUsdt": round(risk_usdt, 2),
         "suggestedNotionalUsdt": round(suggested_notional, 2),
         "cappedByPairLimit": raw_notional > cap_notional + 1e-9,
@@ -1626,7 +1716,7 @@ def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]
     ref_15m = tf_results.get("15m", {})
     last_close = ref_15m.get("lastClose") or tf_results.get("1h", {}).get("lastClose")
     atr14 = (ref_15m.get("indicators") or {}).get("atr14")
-    round_trip_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2 * 100, 3)  # 0.300%
+    round_trip_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2 * 100, 3)
     atr_pct = round((atr14 / last_close) * 100, 3) if (atr14 and last_close and last_close > 0) else None
     cost_edge_ok = (atr_pct is not None) and (atr_pct >= round_trip_cost_pct * 1.5)
     risk_plan = compute_paper_risk_plan(last_close, atr14)
@@ -1645,24 +1735,45 @@ def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]
     mtf_parts = " · ".join(f"{tf}={biases[tf]}" for tf in tfs)
     mtf_detail = f"{mtf_parts} → {alignment}."
     oportunidades_detail = "Sin señal operable: estrategias deshabilitadas (Holdout bloqueado)."
+    riesgo_ok = cost_edge_ok and (risk_plan is None or bool(risk_plan.get("passesCostGate", False)))
     riesgo_detail = (
-        f"ATR14 {atr_pct}% vs coste ida/vuelta {round_trip_cost_pct}% ({'OK' if cost_edge_ok else 'ESTRECHO'})."
+        f"ATR14 {atr_pct}% vs coste ida/vuelta {round_trip_cost_pct}% ({'OK' if riesgo_ok else 'ESTRECHO'})."
         if atr_pct is not None
         else f"ATR14 no disponible · coste ida/vuelta {round_trip_cost_pct}%."
     )
+    if risk_plan is not None:
+        riesgo_detail = f"{riesgo_detail} {risk_plan['costGateReason']}"
     supervisor_detail = "WAIT / NOT_AUTHORIZED (ninguna estrategia aprobada en Holdout)."
+    fee_tag = "BNB" if FEE_PROFILE == "bnb" else "Estándar"
+    if risk_plan:
+        scenario_summary = (
+            f"WAIT / NOT_AUTHORIZED ({mtf_parts}). "
+            f"Escenario ref. compra PAPER ({fee_tag} {round_trip_cost_pct}% ida/vuelta): "
+            f"BE +{risk_plan['breakevenPct']:.3f}% | "
+            f"SL neto {risk_plan['netSlPct']:+.2f}% | "
+            f"TP1 neto {risk_plan['netTp1Pct']:+.2f}% | "
+            f"TP2 neto {risk_plan['netTp2Pct']:+.2f}% "
+            f"(RR neto {risk_plan['netRrToTp2']} · {risk_plan['riskRewardVerdict']}). "
+            f"{risk_plan['costGateReason']}"
+        )
+    else:
+        scenario_summary = (
+            f"WAIT / NOT_AUTHORIZED ({mtf_parts}). ATR14 no disponible para estimar porcentajes netos."
+        )
 
     return {
         "pair": pair,
         "executedAt": _now_iso(),
         "contractVersion": CONTRACT_VERSION,
         "mode": "PAPER",
+        "feeProfile": FEE_PROFILE,
         "alignment": alignment,
         "lastClose": last_close,
         "atrPct": atr_pct,
         "roundTripCostPct": round_trip_cost_pct,
         "costEdgeOk": cost_edge_ok,
         "riskPlan": risk_plan,
+        "scenarioSummary": scenario_summary,
         "decision": "WAIT",
         "strategy": "DISABLED",
         "execution": "NOT_AUTHORIZED",
@@ -1672,7 +1783,7 @@ def build_live_six_agent_report(pair: str, tf_results: dict[str, dict[str, Any]]
             {"id": "tecnico", "ok": biases.get("15m", "UNKNOWN") != "UNKNOWN", "detail": tecnico_detail},
             {"id": "multitemporal", "ok": alignment in ("ALIGNED_BULLISH", "ALIGNED_BEARISH"), "detail": mtf_detail},
             {"id": "oportunidades", "ok": True, "detail": oportunidades_detail},
-            {"id": "riesgo", "ok": cost_edge_ok, "detail": riesgo_detail},
+            {"id": "riesgo", "ok": riesgo_ok, "detail": riesgo_detail},
             {"id": "supervisor", "ok": True, "detail": supervisor_detail},
         ],
     }
@@ -2298,7 +2409,7 @@ def scan_all_pairs() -> str:
     """Escáner rápido de solo lectura para BTC/USDT, ETH/USDT y SOL/USDT (1h + 15m).
     Aísla errores por par para nunca bloquear la respuesta ni reutilizar precios antiguos."""
     now_ms = int(time.time() * 1000)
-    round_trip_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2 * 100.0, 3)  # 0.300%
+    round_trip_cost_pct = round((COMMISSION_RATE + SLIPPAGE_RATE) * 2 * 100.0, 3)
     items: list[dict[str, Any]] = []
     available_count = 0
 
@@ -3152,11 +3263,22 @@ def compute_paper_order_preview(
         else ""
     )
 
+    cost_side = COMMISSION_RATE + SLIPPAGE_RATE
+    rt_cost_pct = round(cost_side * 2.0 * 100.0, 3)
+    fee_tag = "BNB" if FEE_PROFILE == "bnb" else "Estándar"
+
     if safe_side == "buy":
         gross = float(value)
         fee = gross * COMMISSION_RATE
         slip = gross * SLIPPAGE_RATE
         qty = gross / float(ref_price)
+        be_price = float(ref_price) * (1.0 + cost_side) / (1.0 - cost_side)
+        min_move_pct = round(((be_price - float(ref_price)) / float(ref_price)) * 100.0, 3)
+        est_rt_cost_usdt = round((fee + slip) * 2.0, 4)
+        cost_notice = (
+            f"Para no perder, debe subir al menos +{min_move_pct:.3f}% (≥ {round(be_price, 2)} USDT) "
+            f"para cubrir costes fijos {fee_tag} (~{est_rt_cost_usdt:.2f} USDT ida/vuelta)."
+        )
         return json.dumps(
             {
                 "ok": True,
@@ -3168,9 +3290,15 @@ def compute_paper_order_preview(
                 "estimatedFee": round(fee, 4),
                 "estimatedSlippage": round(slip, 4),
                 "totalDebit": round(gross + fee + slip, 2),
+                "breakevenPrice": round(be_price, 4),
+                "minMovePct": min_move_pct,
+                "roundTripCostUsdt": est_rt_cost_usdt,
+                "costNotice": cost_notice,
                 "quoteAgeSeconds": age_s,
                 "quoteStale": quote_stale,
                 "staleMessage": stale_msg,
+                "feeProfile": FEE_PROFILE,
+                "roundTripCostPct": rt_cost_pct,
             },
             ensure_ascii=False,
         )
@@ -3192,8 +3320,24 @@ def compute_paper_order_preview(
     gross = sell_qty * float(ref_price)
     fee = gross * COMMISSION_RATE
     slip = gross * SLIPPAGE_RATE
-    entry_costs = avg_entry * sell_qty * (COMMISSION_RATE + SLIPPAGE_RATE)
-    est_net_pnl = (float(ref_price) - avg_entry) * sell_qty - entry_costs - fee - slip
+    entry_costs = avg_entry * sell_qty * cost_side
+    total_rt_cost = entry_costs + fee + slip
+    gross_price_pnl = (float(ref_price) - avg_entry) * sell_qty
+    est_net_pnl = gross_price_pnl - total_rt_cost
+    clears_fixed_costs = est_net_pnl > 0.0
+    if gross_price_pnl > 0.0 and not clears_fixed_costs:
+        cost_warning = (
+            f"TRAMPA DE COMISIÓN: ganancia bruta +{gross_price_pnl:.2f} USDT, "
+            f"pero PIERDES {est_net_pnl:.2f} USDT netos tras costes fijos {fee_tag} ({total_rt_cost:.2f} USDT)."
+        )
+    elif not clears_fixed_costs:
+        cost_warning = (
+            f"PÉRDIDA NETA tras costes fijos {fee_tag} ({total_rt_cost:.2f} USDT): {est_net_pnl:.2f} USDT."
+        )
+    else:
+        cost_warning = (
+            f"OK: supera costes fijos {fee_tag} ({total_rt_cost:.2f} USDT) · ganancia neta +{est_net_pnl:.2f} USDT."
+        )
 
     return json.dumps(
         {
@@ -3207,10 +3351,16 @@ def compute_paper_order_preview(
             "estimatedFee": round(fee, 4),
             "estimatedSlippage": round(slip, 4),
             "netCredit": round(gross - fee - slip, 2),
+            "grossPricePnl": round(gross_price_pnl, 2),
+            "totalRoundTripCostUsdt": round(total_rt_cost, 4),
             "estimatedNetPnl": round(est_net_pnl, 2),
+            "clearsFixedCosts": clears_fixed_costs,
+            "costWarning": cost_warning,
             "quoteAgeSeconds": age_s,
             "quoteStale": quote_stale,
             "staleMessage": stale_msg,
+            "feeProfile": FEE_PROFILE,
+            "roundTripCostPct": rt_cost_pct,
         },
         ensure_ascii=False,
     )
@@ -3225,7 +3375,7 @@ def get_paper_open_positions_targets(base_dir: str, prices_json: str = "{}") -> 
     if not isinstance(raw_prices, dict):
         raw_prices = {}
 
-    cost_side = COMMISSION_RATE + SLIPPAGE_RATE  # 0.0015 por lado
+    cost_side = COMMISSION_RATE + SLIPPAGE_RATE
     denom = 1.0 - cost_side
 
     def _price_for_net_pct(entry_price: float, target_pct: float) -> float:
@@ -3233,7 +3383,7 @@ def get_paper_open_positions_targets(base_dir: str, prices_json: str = "{}") -> 
 
     paper = json.loads(get_paper_summary(base_dir))
     if not paper.get("hasAccount"):
-        return json.dumps({"hasAccount": False, "positions": []}, ensure_ascii=False)
+        return json.dumps({"hasAccount": False, "feeProfile": FEE_PROFILE, "positions": []}, ensure_ascii=False)
 
     out_positions: list[dict[str, Any]] = []
     for pos in paper.get("openPositions") or []:
@@ -3285,6 +3435,138 @@ def get_paper_open_positions_targets(base_dir: str, prices_json: str = "{}") -> 
         },
         ensure_ascii=False,
     )
+
+
+def get_local_storage_report(base_dir: str, backup_dir: str = "") -> str:
+    """Reporte de solo lectura del tamaño en disco de las 3 bases SQLite, respaldos y conteo de filas."""
+    db_sizes: dict[str, int] = {}
+    total_db_bytes = 0
+    for key, fname in DB_FILES.items():
+        fpath = os.path.join(base_dir, fname)
+        sz = os.path.getsize(fpath) if os.path.exists(fpath) else 0
+        db_sizes[key] = int(sz)
+        total_db_bytes += int(sz)
+
+    backup_bytes = 0
+    if backup_dir and os.path.isdir(backup_dir):
+        for entry in os.listdir(backup_dir):
+            full = os.path.join(backup_dir, entry)
+            if os.path.isfile(full):
+                backup_bytes += int(os.path.getsize(full))
+
+    fills_count = 0
+    ev_count = 0
+    audit_count = 0
+    exec_count = 0
+
+    if os.path.exists(os.path.join(base_dir, DB_FILES["paper"])):
+        c = _open_db(base_dir, "paper")
+        try:
+            fills_count = int(c.execute("SELECT COUNT(*) FROM paper_fills").fetchone()[0])
+        finally:
+            c.close()
+    if os.path.exists(os.path.join(base_dir, DB_FILES["evidence"])):
+        c = _open_db(base_dir, "evidence")
+        try:
+            ev_count = int(c.execute("SELECT COUNT(*) FROM evaluation_evidence").fetchone()[0])
+        finally:
+            c.close()
+    if os.path.exists(os.path.join(base_dir, DB_FILES["security"])):
+        c = _open_db(base_dir, "security")
+        try:
+            audit_count = int(c.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0])
+            exec_count = int(c.execute("SELECT COUNT(*) FROM job_executions").fetchone()[0])
+        finally:
+            c.close()
+
+    total_kb = round((total_db_bytes + backup_bytes) / 1024.0, 1)
+    needs_pruning = (exec_count > 200) or (audit_count > 300)
+    return json.dumps(
+        {
+            "dbBytes": db_sizes,
+            "totalDbBytes": total_db_bytes,
+            "backupBytes": backup_bytes,
+            "totalKb": total_kb,
+            "counts": {
+                "paperFills": fills_count,
+                "evidenceSplits": ev_count,
+                "auditEvents": audit_count,
+                "jobExecutions": exec_count,
+            },
+            "needsPruning": needs_pruning,
+        },
+        ensure_ascii=False,
+    )
+
+
+def prune_old_security_logs(
+    base_dir: str,
+    keep_executions: int = 100,
+    keep_audits: int = 150,
+) -> str:
+    """Poda únicamente registros antiguos en security.db (nunca toca running, paper.db ni evidence.db)."""
+    keep_e = max(10, int(keep_executions))
+    keep_a = max(20, int(keep_audits))
+
+    conn = _open_db(base_dir, "security")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        del_exec = conn.execute(
+            """DELETE FROM job_executions
+               WHERE status != 'running'
+                 AND id NOT IN (
+                   SELECT id FROM job_executions
+                   ORDER BY started_at DESC, id DESC
+                   LIMIT ?
+                 )""",
+            (keep_e,),
+        ).rowcount
+        del_audit = conn.execute(
+            """DELETE FROM audit_events
+               WHERE id NOT IN (
+                 SELECT id FROM audit_events
+                 ORDER BY timestamp DESC, id DESC
+                 LIMIT ?
+               )""",
+            (keep_a,),
+        ).rowcount
+        if del_exec > 0 or del_audit > 0:
+            conn.execute(
+                """INSERT INTO audit_events (id, timestamp, category, severity, message, detail)
+                   VALUES (?, ?, 'maintenance', 'info', ?, ?)""",
+                (
+                    _make_id("aud"),
+                    _now_iso(),
+                    "Poda de registros antiguos en security.db",
+                    f"Ejecuciones eliminadas: {del_exec} · Eventos eliminados: {del_audit}",
+                ),
+            )
+        conn.commit()
+        if del_exec > 0 or del_audit > 0:
+            conn.execute("VACUUM")
+        remaining_exec = int(conn.execute("SELECT COUNT(*) FROM job_executions").fetchone()[0])
+        remaining_audit = int(conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0])
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        return json.dumps(
+            {
+                "ok": integrity == "ok",
+                "deletedExecutions": int(del_exec),
+                "deletedAudits": int(del_audit),
+                "remainingExecutions": remaining_exec,
+                "remainingAudits": remaining_audit,
+                "integrity": str(integrity),
+            },
+            ensure_ascii=False,
+        )
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
 
 
 
