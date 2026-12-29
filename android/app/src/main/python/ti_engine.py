@@ -2949,6 +2949,8 @@ def get_paper_portfolio_risk_breakdown(
         raw_prices = {}
 
     paper = json.loads(get_paper_summary(base_dir))
+    cost_rate = COMMISSION_RATE + SLIPPAGE_RATE
+    round_trip_cost_pct = round(cost_rate * 2.0 * 100.0, 3)
     if not paper.get("hasAccount"):
         return json.dumps(
             {
@@ -2960,13 +2962,34 @@ def get_paper_portfolio_risk_breakdown(
                 "remainingTotalBudgetUsdt": 0.0,
                 "maxPairPct": round(max_pair_pct * 100.0, 1),
                 "maxTotalPct": round(max_total_pct * 100.0, 1),
+                "feeProfile": FEE_PROFILE,
+                "roundTripCostPct": round_trip_cost_pct,
+                "totalFeesUsdt": 0.0,
+                "totalSlippageUsdt": 0.0,
                 "totalCostsUsdt": 0.0,
                 "costDragPct": 0.0,
+                "feeTrapCount": 0,
+                "totalBreakevenGapUsdt": 0.0,
                 "flags": [],
                 "pairs": [],
             },
             ensure_ascii=False,
         )
+
+    total_fees_usdt = 0.0
+    total_slippage_usdt = 0.0
+    conn = _open_db(base_dir, "paper")
+    try:
+        acc_row = conn.execute("SELECT id FROM paper_accounts LIMIT 1").fetchone()
+        if acc_row:
+            cost_row = conn.execute(
+                "SELECT COALESCE(SUM(fee), 0.0), COALESCE(SUM(slippage_cost), 0.0) FROM paper_fills WHERE account_id = ?",
+                (acc_row[0],),
+            ).fetchone()
+            total_fees_usdt = float(cost_row[0] or 0.0)
+            total_slippage_usdt = float(cost_row[1] or 0.0)
+    finally:
+        conn.close()
 
     cash = float(paper.get("availableCash", 0.0))
     initial_bal = float(paper.get("initialBalance", 0.0))
@@ -2974,7 +2997,6 @@ def get_paper_portfolio_risk_breakdown(
     total_costs = float(paper.get("totalCosts", 0.0))
     base_capital = max(initial_bal + deposits, 1e-9)
     cost_drag_pct = (total_costs / base_capital) * 100.0
-    cost_rate = COMMISSION_RATE + SLIPPAGE_RATE
 
     open_map: dict[str, dict[str, Any]] = {}
     for p in paper.get("openPositions") or []:
@@ -2984,9 +3006,13 @@ def get_paper_portfolio_risk_breakdown(
     total_val_mtm = 0.0
     total_exit_cost = 0.0
     total_basis = 0.0
+    fee_trap_count = 0
+    total_be_gap = 0.0
     pair_values: dict[str, float] = {}
     pair_basis: dict[str, float] = {}
     pair_unr: dict[str, float | None] = {}
+    pair_fee_trap: dict[str, bool] = {}
+    pair_be_gap: dict[str, float | None] = {}
 
     for pair in ("BTC/USDT", "ETH/USDT", "SOL/USDT"):
         pos = open_map.get(pair)
@@ -2994,6 +3020,8 @@ def get_paper_portfolio_risk_breakdown(
             pair_values[pair] = 0.0
             pair_basis[pair] = 0.0
             pair_unr[pair] = 0.0
+            pair_fee_trap[pair] = False
+            pair_be_gap[pair] = 0.0
             continue
         qty = float(pos["quantity"])
         entry = float(pos["avgEntryPrice"])
@@ -3009,14 +3037,25 @@ def get_paper_portfolio_risk_breakdown(
             mv = qty * mark
             entry_cost = basis * cost_rate
             exit_cost = mv * cost_rate
+            net_unr = (mark - entry) * qty - entry_cost - exit_cost
+            be_price = entry * (1.0 + cost_rate) / max(1.0 - cost_rate, 1e-9)
+            be_gap = max(0.0, (be_price - mark) * qty)
+            in_trap = (mark > entry) and (net_unr <= 0.0)
+            if in_trap:
+                fee_trap_count += 1
+            total_be_gap += be_gap
             pair_values[pair] = mv
-            pair_unr[pair] = (mark - entry) * qty - entry_cost - exit_cost
+            pair_unr[pair] = net_unr
+            pair_fee_trap[pair] = in_trap
+            pair_be_gap[pair] = be_gap
             total_val_mtm += mv
             total_exit_cost += exit_cost
         else:
             all_valued = False
             pair_values[pair] = basis
             pair_unr[pair] = None
+            pair_fee_trap[pair] = False
+            pair_be_gap[pair] = None
 
     has_open = len(open_map) > 0
     if has_open and all_valued:
@@ -3035,6 +3074,8 @@ def get_paper_portfolio_risk_breakdown(
     flags: list[str] = []
     if has_open and not all_valued:
         flags.append("UNVALUED_POSITIONS")
+    if fee_trap_count > 0:
+        flags.append("FEE_TRAP_OPEN")
 
     pair_items: list[dict[str, Any]] = []
     near_pair_threshold = max_pair_pct * 0.80  # 20% when cap is 25%
@@ -3056,6 +3097,7 @@ def get_paper_portfolio_risk_breakdown(
             status = "OK"
 
         unr = pair_unr[pair]
+        gap = pair_be_gap[pair]
         pair_items.append(
             {
                 "pair": pair,
@@ -3063,6 +3105,8 @@ def get_paper_portfolio_risk_breakdown(
                 "exposurePct": round(exp_pct, 1),
                 "headroomUsdt": round(headroom, 2),
                 "netUnrealizedPnl": round(unr, 2) if unr is not None else None,
+                "inFeeTrap": pair_fee_trap[pair],
+                "breakevenGapUsdt": round(gap, 2) if gap is not None else None,
                 "status": status,
             }
         )
@@ -3085,8 +3129,14 @@ def get_paper_portfolio_risk_breakdown(
             "remainingTotalBudgetUsdt": round(total_headroom, 2),
             "maxPairPct": round(max_pair_pct * 100.0, 1),
             "maxTotalPct": round(max_total_pct * 100.0, 1),
+            "feeProfile": FEE_PROFILE,
+            "roundTripCostPct": round_trip_cost_pct,
+            "totalFeesUsdt": round(total_fees_usdt, 2),
+            "totalSlippageUsdt": round(total_slippage_usdt, 2),
             "totalCostsUsdt": round(total_costs, 2),
             "costDragPct": round(cost_drag_pct, 3),
+            "feeTrapCount": fee_trap_count,
+            "totalBreakevenGapUsdt": round(total_be_gap, 2),
             "flags": flags,
             "pairs": pair_items,
         },

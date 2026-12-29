@@ -1726,6 +1726,49 @@ class TestTiEnginePython(unittest.TestCase):
         finally:
             ti_engine.set_fee_profile("bnb")
 
+    def test_portfolio_risk_breakdown_fee_split_and_fee_trap(self):
+        try:
+            ti_engine.set_fee_profile("bnb")
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "Risk Fee Trap", 10000.0)
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+                ti_engine.execute_paper_buy_cycle(tmp, "ETH/USDT", 1000.0, 2500.0)
+
+                # BTC +0.15% gross (50075) < 0.25% BNB break-even => fee trap!
+                # ETH +2.0% gross (2550) > 0.25% BNB break-even => healthy net profit
+                rb = json.loads(
+                    ti_engine.get_paper_portfolio_risk_breakdown(
+                        tmp, json.dumps({"BTC/USDT": 50075.0, "ETH/USDT": 2550.0})
+                    )
+                )
+                self.assertEqual(rb["feeProfile"], "bnb")
+                self.assertAlmostEqual(rb["roundTripCostPct"], 0.25, places=3)
+                # 2000 USDT traded * 0.075% = 1.50 fee; * 0.05% = 1.00 slippage
+                self.assertAlmostEqual(rb["totalFeesUsdt"], 1.50, places=2)
+                self.assertAlmostEqual(rb["totalSlippageUsdt"], 1.00, places=2)
+                self.assertEqual(rb["feeTrapCount"], 1)
+                self.assertGreater(rb["totalBreakevenGapUsdt"], 0.0)
+                self.assertIn("FEE_TRAP_OPEN", rb["flags"])
+
+                by_pair = {p["pair"]: p for p in rb["pairs"]}
+                self.assertTrue(by_pair["BTC/USDT"]["inFeeTrap"])
+                self.assertGreater(by_pair["BTC/USDT"]["breakevenGapUsdt"], 0.0)
+                self.assertFalse(by_pair["ETH/USDT"]["inFeeTrap"])
+                self.assertEqual(by_pair["ETH/USDT"]["breakevenGapUsdt"], 0.0)
+
+                # If BTC clears break-even (50500), trap clears completely
+                rb_clear = json.loads(
+                    ti_engine.get_paper_portfolio_risk_breakdown(
+                        tmp, json.dumps({"BTC/USDT": 50500.0, "ETH/USDT": 2550.0})
+                    )
+                )
+                self.assertEqual(rb_clear["feeTrapCount"], 0)
+                self.assertEqual(rb_clear["totalBreakevenGapUsdt"], 0.0)
+                self.assertNotIn("FEE_TRAP_OPEN", rb_clear["flags"])
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
 
 if __name__ == "__main__":
     unittest.main()

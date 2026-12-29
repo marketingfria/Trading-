@@ -1583,8 +1583,20 @@ class MainActivity : AppCompatActivity() {
                     else -> "efectivo"
                 }
                 val lines = StringBuilder()
+                val rbFeeTag = if (rb.optString("feeProfile") == "standard") "Estándar" else "BNB"
+                val rbRtCost = rb.optDouble("roundTripCostPct", 0.25)
+                val feesUsdt = rb.optDouble("totalFeesUsdt", 0.0)
+                val slipUsdt = rb.optDouble("totalSlippageUsdt", 0.0)
                 lines.append("EXPOSICIÓN ($srcLabel · tope ${rb.optDouble("maxPairPct").toInt()}% par / ${rb.optDouble("maxTotalPct").toInt()}% total)\n")
                 lines.append("Total: ${rb.optDouble("totalExposurePct")}% · Margen total: ${rb.optDouble("remainingTotalBudgetUsdt")} USDT · Costes: ${rb.optDouble("costDragPct")}%\n")
+                lines.append("Tarifa $rbFeeTag $rbRtCost% i/v · Comis. ${String.format(java.util.Locale.US, "%.2f", feesUsdt)} / Desliz. ${String.format(java.util.Locale.US, "%.2f", slipUsdt)} USDT\n")
+                val feeTrapCount = rb.optInt("feeTrapCount", 0)
+                val beGapTotal = rb.optDouble("totalBreakevenGapUsdt", 0.0)
+                if (feeTrapCount > 0) {
+                    lines.append("⚠ Trampa de comisión en $feeTrapCount pos. (falta ${String.format(java.util.Locale.US, "%.2f", beGapTotal)} USDT p/ equilibrio)\n")
+                } else if (beGapTotal > 0.0) {
+                    lines.append("Brecha total p/ equilibrio: ${String.format(java.util.Locale.US, "%.2f", beGapTotal)} USDT\n")
+                }
                 val pairs = rb.optJSONArray("pairs")
                 if (pairs != null) {
                     for (i in 0 until pairs.length()) {
@@ -1595,7 +1607,8 @@ class MainActivity : AppCompatActivity() {
                             "OK" -> "OK"
                             else -> "LIBRE"
                         }
-                        lines.append("  • ${p.optString("pair")}: ${p.optDouble("exposurePct")}% [$st] (margen ${p.optDouble("headroomUsdt")} USDT)\n")
+                        val trapTag = if (p.optBoolean("inFeeTrap", false)) " · ⚠ COMISIÓN" else ""
+                        lines.append("  • ${p.optString("pair")}: ${p.optDouble("exposurePct")}% [$st$trapTag] (margen ${p.optDouble("headroomUsdt")} USDT)\n")
                     }
                 }
                 if (beArr != null && beArr.length() > 0) {
