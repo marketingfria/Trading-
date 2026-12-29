@@ -668,6 +668,12 @@ def get_paper_performance_stats(base_dir: str) -> str:
                     "totalFeesUsdt": 0.0,
                     "totalSlippageUsdt": 0.0,
                     "totalCostsUsdt": 0.0,
+                    "tradedNotionalUsdt": 0.0,
+                    "effectiveCostPct": 0.0,
+                    "hasOpenPositions": False,
+                    "grossRealizedPnlUsdt": None,
+                    "costShareOfGrossPct": None,
+                    "flippedByFees": False,
                     "netRealizedPnlUsdt": 0.0,
                     "netReturnPct": 0.0,
                 },
@@ -682,13 +688,21 @@ def get_paper_performance_stats(base_dir: str) -> str:
             (acc_id,),
         ).fetchall()
         fee_slip = conn.execute(
-            """SELECT COALESCE(SUM(fee), 0), COALESCE(SUM(slippage_cost), 0)
+            """SELECT COALESCE(SUM(fee), 0), COALESCE(SUM(slippage_cost), 0), COALESCE(SUM(gross_notional), 0)
                FROM paper_fills WHERE account_id = ?""",
             (acc_id,),
         ).fetchone()
+        open_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM paper_positions WHERE account_id = ? AND status = 'open'",
+                (acc_id,),
+            ).fetchone()[0]
+        )
         total_fees = float(fee_slip[0])
         total_slip = float(fee_slip[1])
+        traded_notional = float(fee_slip[2])
         total_costs = total_fees + total_slip
+        effective_cost_pct = (total_costs / traded_notional) * 100.0 if traded_notional > 1e-9 else 0.0
 
         pnls = [float(r[0]) for r in closed_rows]
         n = len(pnls)
@@ -716,6 +730,17 @@ def get_paper_performance_stats(base_dir: str) -> str:
                 cur_streak = 0
 
         net_pnl = sum(pnls)
+        has_open = open_count > 0
+        if not has_open and n > 0:
+            gross_pnl_val: float | None = round(net_pnl + total_costs, 4)
+            cost_share_pct: float | None = (
+                round((total_costs / gross_pnl_val) * 100.0, 1) if gross_pnl_val > 1e-9 else None
+            )
+            flipped_by_fees = (gross_pnl_val > 1e-9) and (net_pnl <= 0.0)
+        else:
+            gross_pnl_val = None
+            cost_share_pct = None
+            flipped_by_fees = False
         base_capital = max(float(initial_bal) + float(deposits), 1e-9)
         return json.dumps(
             {
@@ -735,6 +760,12 @@ def get_paper_performance_stats(base_dir: str) -> str:
                 "totalFeesUsdt": round(total_fees, 4),
                 "totalSlippageUsdt": round(total_slip, 4),
                 "totalCostsUsdt": round(total_costs, 4),
+                "tradedNotionalUsdt": round(traded_notional, 2),
+                "effectiveCostPct": round(effective_cost_pct, 3),
+                "hasOpenPositions": has_open,
+                "grossRealizedPnlUsdt": gross_pnl_val,
+                "costShareOfGrossPct": cost_share_pct,
+                "flippedByFees": flipped_by_fees,
                 "netRealizedPnlUsdt": round(net_pnl, 4),
                 "netReturnPct": round((net_pnl / base_capital) * 100.0, 3),
             },
@@ -1496,8 +1527,15 @@ def build_diagnostic_export(base_dir: str, pair: str = "BTC/USDT") -> str:
             lines.append(
                 f"- Rendimiento cerrado ({st_p['closedTrades']} ops): acierto {st_p['winRatePct']}% ({st_p['wins']}G/{st_p['losses']}P) | PF {st_p['profitFactor']} | exp {st_p['expectancyUsdt']} USDT | racha neg {st_p['maxConsecutiveLosses']}"
             )
+            extra_cost_audit = f" | efectivo {st_p.get('effectiveCostPct', 0.0)}% del volumen"
+            if st_p.get("grossRealizedPnlUsdt") is not None:
+                extra_cost_audit += f" | bruto {st_p['grossRealizedPnlUsdt']} → neto {st_p['netRealizedPnlUsdt']} USDT"
+                if st_p.get("costShareOfGrossPct") is not None:
+                    extra_cost_audit += f" ({st_p['costShareOfGrossPct']}% del bruto)"
+                if st_p.get("flippedByFees"):
+                    extra_cost_audit += " [⚠ TRAMPA DE COMISIÓN]"
             lines.append(
-                f"- Desglose costes: comisiones {st_p['totalFeesUsdt']} USDT | deslizamiento {st_p['totalSlippageUsdt']} USDT"
+                f"- Desglose costes: comisiones {st_p['totalFeesUsdt']} USDT | deslizamiento {st_p['totalSlippageUsdt']} USDT{extra_cost_audit}"
             )
         fp = _fee_profile_payload()
         lines.append(

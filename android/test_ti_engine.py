@@ -1769,6 +1769,41 @@ class TestTiEnginePython(unittest.TestCase):
         finally:
             ti_engine.set_fee_profile("bnb")
 
+    def test_paper_performance_stats_gross_vs_net_and_fee_flip(self):
+        try:
+            ti_engine.set_fee_profile("bnb")
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                ti_engine.create_paper_account(tmp, "Perf Fee Flip", 10000.0)
+
+                # Closed trade: buy 1000 @ 50000, sell @ 50075 (+0.15% gross = +1.50 USDT < 2.50 BNB cost)
+                ti_engine.execute_paper_buy_cycle(tmp, "BTC/USDT", 1000.0, 50000.0)
+                ti_engine.execute_paper_sell_cycle(tmp, "BTC/USDT", 50075.0)
+
+                st = json.loads(ti_engine.get_paper_performance_stats(tmp))
+                self.assertTrue(st["hasAccount"])
+                self.assertFalse(st["hasOpenPositions"])
+                self.assertAlmostEqual(st["tradedNotionalUsdt"], 2001.5, places=1)
+                self.assertAlmostEqual(st["effectiveCostPct"], 0.125, places=3)
+                self.assertAlmostEqual(st["grossRealizedPnlUsdt"], 1.50, places=2)
+                self.assertAlmostEqual(st["netRealizedPnlUsdt"], -1.00, places=2)
+                self.assertGreater(st["costShareOfGrossPct"], 100.0)
+                self.assertTrue(st["flippedByFees"])
+
+                diag = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+                self.assertIn("TRAMPA DE COMISIÓN", diag)
+                self.assertIn("efectivo 0.125%", diag)
+
+                # Opening a new position MUST hide grossRealizedPnlUsdt so open entry costs don't skew closed stats
+                ti_engine.execute_paper_buy_cycle(tmp, "ETH/USDT", 500.0, 2500.0)
+                st_open = json.loads(ti_engine.get_paper_performance_stats(tmp))
+                self.assertTrue(st_open["hasOpenPositions"])
+                self.assertIsNone(st_open["grossRealizedPnlUsdt"])
+                self.assertIsNone(st_open["costShareOfGrossPct"])
+                self.assertFalse(st_open["flippedByFees"])
+        finally:
+            ti_engine.set_fee_profile("bnb")
+
 
 if __name__ == "__main__":
     unittest.main()

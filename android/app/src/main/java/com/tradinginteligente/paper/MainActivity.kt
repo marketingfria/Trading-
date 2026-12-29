@@ -1382,7 +1382,16 @@ class MainActivity : AppCompatActivity() {
             lines.append("RENDIMIENTO CERRADO ($closed ops · neto ${stats.optDouble("netReturnPct", 0.0)}%)\n")
             lines.append("Acierto: ${stats.optDouble("winRatePct", 0.0)}% (${stats.optInt("wins", 0)}G/${stats.optInt("losses", 0)}P) · PF: ${stats.optDouble("profitFactor", 0.0)}\n")
             lines.append("Esperanza: ${stats.optDouble("expectancyUsdt", 0.0)} USDT · Racha neg: ${stats.optInt("maxConsecutiveLosses", 0)}\n")
-            lines.append("Costes: com ${stats.optDouble("totalFeesUsdt", 0.0)} + desl ${stats.optDouble("totalSlippageUsdt", 0.0)} USDT\n\n")
+            val effPct = stats.optDouble("effectiveCostPct", 0.0)
+            lines.append("Costes: com ${stats.optDouble("totalFeesUsdt", 0.0)} + desl ${stats.optDouble("totalSlippageUsdt", 0.0)} USDT (${effPct}% vol.)\n")
+            if (!stats.isNull("grossRealizedPnlUsdt")) {
+                val grossV = stats.optDouble("grossRealizedPnlUsdt", 0.0)
+                val netV = stats.optDouble("netRealizedPnlUsdt", 0.0)
+                val shareTag = if (!stats.isNull("costShareOfGrossPct")) " · ${stats.optDouble("costShareOfGrossPct", 0.0)}% del bruto" else ""
+                val trapTag = if (stats.optBoolean("flippedByFees", false)) " · ⚠ TRAMPA DE COMISIÓN" else ""
+                lines.append("Bruto → Neto: ${String.format(java.util.Locale.US, "%.2f", grossV)} → ${String.format(java.util.Locale.US, "%.2f", netV)} USDT$shareTag$trapTag\n")
+            }
+            lines.append("\n")
         }
         val total = hist.optInt("totalFills", 0)
         val fills = hist.optJSONArray("fills")
