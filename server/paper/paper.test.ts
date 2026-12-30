@@ -6,7 +6,14 @@ import path from 'node:path';
 import { DbManager } from '../protection/dbManager';
 import { PaperService } from './paperService';
 import { EvidenceService } from '../evidence/evidenceService';
-import { type Candle } from '../../src/domain';
+import {
+  DEFAULT_RISK_PARAMETERS,
+  PAPER_DEFAULT_COMMISSION_PCT,
+  PAPER_DEFAULT_SLIPPAGE_PCT,
+  PAPER_STANDARD_COMMISSION_PCT,
+  calculateSimulatedFill,
+  type Candle,
+} from '../../src/domain';
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ti-f5-test-'));
@@ -117,4 +124,19 @@ test('F5.2 Estrategias: evaluación IS/OOS/Holdout, bloqueo Holdout y puerta de 
     mgr.closeAll();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('F5.3 Paridad de comisiones Binance Spot BNB (-25%) entre Web/TS y Android/Python', () => {
+  assert.equal(PAPER_DEFAULT_COMMISSION_PCT, 0.00075);
+  assert.equal(PAPER_STANDARD_COMMISSION_PCT, 0.001);
+  assert.equal(PAPER_DEFAULT_SLIPPAGE_PCT, 0.0005);
+  assert.equal(DEFAULT_RISK_PARAMETERS.commissionPctPerSide, 0.075);
+  assert.equal(DEFAULT_RISK_PARAMETERS.baseSlippagePct, 0.05);
+
+  const qty = 1000 / 50000;
+  const buy = calculateSimulatedFill('buy', qty, 50000);
+  const sell = calculateSimulatedFill('sell', qty, 50000);
+  assert.ok(Math.abs(buy.fee - 0.75) < 1e-9);
+  assert.ok(Math.abs(buy.slippageCost - 0.5) < 1e-9);
+  assert.ok(Math.abs(buy.totalCost + sell.totalCost - 2.5) < 1e-9);
 });

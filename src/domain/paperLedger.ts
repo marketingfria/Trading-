@@ -13,7 +13,8 @@ import {
 } from './contracts';
 import { validatePaperAccountingInvariant } from './validators';
 
-export const PAPER_DEFAULT_COMMISSION_PCT = 0.001; // 0.10%
+export const PAPER_DEFAULT_COMMISSION_PCT = 0.00075; // 0.075% (Binance Spot con BNB -25%)
+export const PAPER_STANDARD_COMMISSION_PCT = 0.001; // 0.10% (Binance Spot estándar)
 export const PAPER_DEFAULT_SLIPPAGE_PCT = 0.0005; // 0.05%
 
 export interface FillCalculation {

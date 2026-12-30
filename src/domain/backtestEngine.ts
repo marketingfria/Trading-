@@ -54,7 +54,7 @@ function runSplitSimulation(
   strategy: StrategyDefinition,
   split: EvaluationSplit,
   bars: Candle[],
-  commissionPctPerSide = 0.001,
+  commissionPctPerSide = 0.00075,
   slippagePctPerSide = 0.0005
 ): SplitBacktestMetrics {
   if (bars.length < 25) {

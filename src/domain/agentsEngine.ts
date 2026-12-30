@@ -40,7 +40,7 @@ export interface RiskParameters {
 }
 
 export const DEFAULT_RISK_PARAMETERS: RiskParameters = {
-  commissionPctPerSide: 0.1, // 0.10% entrada + 0.10% salida = 0.20%
+  commissionPctPerSide: 0.075, // 0.075% entrada + 0.075% salida = 0.15% (Binance Spot BNB -25%)
   baseSlippagePct: 0.05, // 0.05% base, ajustado por volatilidad ATR
   maxExposurePct: 20, // máx. 20% del capital virtual en una operación/exposición
   proposedExposurePct: 10,
