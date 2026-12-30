@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
 import time
 import urllib.request
 import uuid
@@ -1264,6 +1265,10 @@ def _ensure_default_jobs(conn: sqlite3.Connection, now: str) -> None:
     )
 
 
+_JOB_RUN_LOCK = threading.Lock()
+_ACTIVE_JOB_KEYS: set[tuple[str, str]] = set()
+
+
 def run_scheduled_job(
     base_dir: str,
     job_id: str,
@@ -1275,6 +1280,37 @@ def run_scheduled_job(
     if kind not in ("lightweight_check", "full_analysis"):
         raise ValueError("Tipo de tarea no válido.")
     safe_pair = pair if pair in ALLOWED_PAIRS else "BTC/USDT"
+    job_key = (os.path.abspath(base_dir), job_id)
+    with _JOB_RUN_LOCK:
+        if job_key in _ACTIVE_JOB_KEYS:
+            return json.dumps(
+                {
+                    "executionId": None,
+                    "jobId": job_id,
+                    "kind": kind,
+                    "pair": safe_pair,
+                    "triggerSource": trigger_source,
+                    "status": "skipped",
+                    "summary": "Tarea ya en ejecución; se omite solape para proteger SQLite.",
+                    "finishedAt": _now_iso(),
+                },
+                ensure_ascii=False,
+            )
+        _ACTIVE_JOB_KEYS.add(job_key)
+    try:
+        return _run_scheduled_job_locked(base_dir, job_id, kind, safe_pair, trigger_source)
+    finally:
+        with _JOB_RUN_LOCK:
+            _ACTIVE_JOB_KEYS.discard(job_key)
+
+
+def _run_scheduled_job_locked(
+    base_dir: str,
+    job_id: str,
+    kind: str,
+    safe_pair: str,
+    trigger_source: str,
+) -> str:
     started_at = _now_iso()
     exec_id = _make_id("exe")
 

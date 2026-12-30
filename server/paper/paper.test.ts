@@ -11,7 +11,10 @@ import {
   PAPER_DEFAULT_COMMISSION_PCT,
   PAPER_DEFAULT_SLIPPAGE_PCT,
   PAPER_STANDARD_COMMISSION_PCT,
+  auditOpenPositionFees,
+  calculatePortfolioValuation,
   calculateSimulatedFill,
+  evaluateFixedCostBreakeven,
   type Candle,
 } from '../../src/domain';
 
@@ -139,4 +142,63 @@ test('F5.3 Paridad de comisiones Binance Spot BNB (-25%) entre Web/TS y Android/
   assert.ok(Math.abs(buy.fee - 0.75) < 1e-9);
   assert.ok(Math.abs(buy.slippageCost - 0.5) < 1e-9);
   assert.ok(Math.abs(buy.totalCost + sell.totalCost - 2.5) < 1e-9);
+});
+
+test('F5.4 evaluateFixedCostBreakeven coincide con el cálculo de equilibrio de Android/Python', () => {
+  const bnb = evaluateFixedCostBreakeven(50000, 1000);
+  assert.ok(Math.abs(bnb.roundTripCostPct - 0.25) < 1e-9);
+  assert.ok(Math.abs(bnb.entryFeeUsdt - 0.75) < 1e-9);
+  assert.ok(Math.abs(bnb.entrySlippageUsdt - 0.5) < 1e-9);
+  assert.ok(Math.abs(bnb.roundTripCostUsdt - 2.5) < 1e-9);
+  assert.ok(bnb.breakevenPrice !== null && bnb.breakevenPrice > 50125);
+  assert.ok(Math.abs(bnb.minMovePct - 0.25031289) < 1e-5);
+
+  const std = evaluateFixedCostBreakeven(50000, 1000, PAPER_STANDARD_COMMISSION_PCT);
+  assert.ok(Math.abs(std.roundTripCostPct - 0.3) < 1e-9);
+  assert.ok(Math.abs(std.roundTripCostUsdt - 3.0) < 1e-9);
+  assert.ok(std.breakevenPrice !== null && bnb.breakevenPrice !== null && std.breakevenPrice > bnb.breakevenPrice);
+});
+
+test('F5.5 Detección de trampa de comisión en posiciones abiertas (paridad con Android/Python)', () => {
+  const entry = 50000;
+  const qty = 1000 / entry;
+
+  // +0.15%: ganancia bruta positiva, pero menor al coste ida/vuelta BNB (~0.25%) -> TRAMPA
+  const trapped = auditOpenPositionFees(qty, entry, entry * 1.0015);
+  assert.ok(trapped.grossUnrealizedPnl !== null && trapped.grossUnrealizedPnl > 0);
+  assert.ok(trapped.netUnrealizedPnl !== null && trapped.netUnrealizedPnl <= 0);
+  assert.equal(trapped.inFeeTrap, true);
+  assert.ok(trapped.breakevenPrice !== null && trapped.breakevenPrice > entry * 1.0025);
+
+  const valTrapped = calculatePortfolioValuation(
+    9000,
+    [{ pair: 'BTC/USDT', quantity: qty, avgEntryPrice: entry }],
+    { 'BTC/USDT': entry * 1.0015 }
+  );
+  assert.equal(valTrapped.feeTrapCount, 1);
+  assert.ok(valTrapped.unrealizedPnL > 0);
+  assert.ok(valTrapped.netUnrealizedPnL <= 0);
+  assert.ok(valTrapped.estimatedRoundTripCosts > 2.5);
+
+  // +1.0%: cubre costes fijos -> fuera de trampa
+  const clear = auditOpenPositionFees(qty, entry, entry * 1.01);
+  assert.ok(clear.netUnrealizedPnl !== null && clear.netUnrealizedPnl > 0);
+  assert.equal(clear.inFeeTrap, false);
+
+  const valClear = calculatePortfolioValuation(
+    9000,
+    [{ pair: 'BTC/USDT', quantity: qty, avgEntryPrice: entry }],
+    { 'BTC/USDT': entry * 1.01 }
+  );
+  assert.equal(valClear.feeTrapCount, 0);
+  assert.ok(valClear.netUnrealizedPnL > 0);
+
+  // Sin precio de mercado -> honest fallback, inFeeTrap false
+  const valMissing = calculatePortfolioValuation(
+    9000,
+    [{ pair: 'ETH/USDT', quantity: 0.5, avgEntryPrice: 2000 }],
+    {}
+  );
+  assert.deepEqual(valMissing.missingPrices, ['ETH/USDT']);
+  assert.equal(valMissing.feeTrapCount, 0);
 });

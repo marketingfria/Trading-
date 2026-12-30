@@ -9,7 +9,9 @@ import {
 } from 'lucide-react';
 import {
   SUPPORTED_PAIRS,
+  auditOpenPositionFees,
   calculatePortfolioValuation,
+  evaluateFixedCostBreakeven,
   type EngineMarketSnapshot,
   type TradingPair,
 } from '../domain';
@@ -208,6 +210,11 @@ export function CarteraPaperView({ marketSnapshot, onPaperUpdated }: CarteraPape
               </p>
               <p className="mt-1 font-mono text-[11px] text-slate-500">
                 Activos: {valuation ? formatUSDT(valuation.assetsValue) : '—'}
+                {valuation && valuation.feeTrapCount > 0 ? (
+                  <span className="ml-1.5 font-semibold text-[#B45309]">
+                    · {valuation.feeTrapCount} en trampa
+                  </span>
+                ) : null}
               </p>
             </div>
             <div className="bg-white p-4">
@@ -359,6 +366,18 @@ export function CarteraPaperView({ marketSnapshot, onPaperUpdated }: CarteraPape
                 placeholder="Motivo de la intención..."
                 className="w-full rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600"
               />
+              {(() => {
+                const refMark = markPrices[intentPair] ?? 0;
+                const costInfo = evaluateFixedCostBreakeven(refMark, Number(intentNotional));
+                return (
+                  <p className="font-mono text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-md px-3 py-1.5">
+                    Tarifa BNB 0,075% + desliz. 0,05%/lado ({costInfo.roundTripCostPct.toFixed(2)}% ida/vuelta ·{' '}
+                    {formatUSDT(costInfo.roundTripCostUsdt)}) · Mínimo +{costInfo.minMovePct.toFixed(2)}% para cubrir
+                    costes fijos
+                    {costInfo.breakevenPrice !== null ? ` (BE ${costInfo.breakevenPrice.toFixed(2)} USDT)` : ''}.
+                  </p>
+                );
+              })()}
             </section>
           </div>
 
@@ -501,28 +520,60 @@ export function CarteraPaperView({ marketSnapshot, onPaperUpdated }: CarteraPape
                         </td>
                       </tr>
                     ) : (
-                      paper.positions.map((pos) => (
-                        <tr key={pos.id}>
-                          <td className="py-2.5 pl-5 pr-3 font-semibold text-[#0F172A]">{pos.pair}</td>
-                          <td className="py-2.5 px-3 text-right text-slate-600">{pos.quantity.toFixed(5)}</td>
-                          <td className="py-2.5 px-3 text-right text-slate-600">{pos.avgEntryPrice.toFixed(2)}</td>
-                          <td
-                            className={`py-2.5 px-3 text-right ${
-                              pos.realizedPnL > 0
-                                ? 'text-[#059669]'
-                                : pos.realizedPnL < 0
-                                  ? 'text-[#DC2626]'
-                                  : 'text-slate-500'
-                            }`}
-                          >
-                            {pos.realizedPnL >= 0 ? '+' : ''}
-                            {pos.realizedPnL.toFixed(2)}
-                          </td>
-                          <td className="py-2.5 pl-3 pr-5 text-right uppercase text-[10px] text-slate-500">
-                            {pos.status === 'open' ? 'Abierta' : 'Cerrada'}
-                          </td>
-                        </tr>
-                      ))
+                      paper.positions.map((pos) => {
+                        const audit =
+                          pos.status === 'open'
+                            ? auditOpenPositionFees(pos.quantity, pos.avgEntryPrice, markPrices[pos.pair])
+                            : null;
+                        return (
+                          <tr key={pos.id}>
+                            <td className="py-2.5 pl-5 pr-3">
+                              <div className="font-semibold text-[#0F172A]">{pos.pair}</div>
+                              {audit && audit.breakevenPrice !== null ? (
+                                <div className="mt-0.5 text-[10px] font-normal text-slate-500">
+                                  BE {audit.breakevenPrice.toFixed(2)}
+                                  {audit.netUnrealizedPnl !== null ? (
+                                    <span
+                                      className={`ml-1.5 ${
+                                        audit.netUnrealizedPnl > 0
+                                          ? 'text-[#059669]'
+                                          : audit.netUnrealizedPnl < 0
+                                            ? 'text-[#DC2626]'
+                                            : 'text-slate-500'
+                                      }`}
+                                    >
+                                      · Neto {audit.netUnrealizedPnl >= 0 ? '+' : ''}
+                                      {audit.netUnrealizedPnl.toFixed(2)}
+                                    </span>
+                                  ) : null}
+                                  {audit.inFeeTrap ? (
+                                    <span className="ml-1.5 font-semibold text-[#B45309]">
+                                      · ⚠ TRAMPA COMISIÓN
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-slate-600">{pos.quantity.toFixed(5)}</td>
+                            <td className="py-2.5 px-3 text-right text-slate-600">{pos.avgEntryPrice.toFixed(2)}</td>
+                            <td
+                              className={`py-2.5 px-3 text-right ${
+                                pos.realizedPnL > 0
+                                  ? 'text-[#059669]'
+                                  : pos.realizedPnL < 0
+                                    ? 'text-[#DC2626]'
+                                    : 'text-slate-500'
+                              }`}
+                            >
+                              {pos.realizedPnL >= 0 ? '+' : ''}
+                              {pos.realizedPnL.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 pl-3 pr-5 text-right uppercase text-[10px] text-slate-500">
+                              {pos.status === 'open' ? 'Abierta' : 'Cerrada'}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>

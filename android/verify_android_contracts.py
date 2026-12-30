@@ -198,19 +198,47 @@ def check_forbidden_patterns() -> list[str]:
     return errors
 
 
+def check_fee_parity() -> list[str]:
+    errors: list[str] = []
+    ts_path = os.path.join(os.path.dirname(ROOT), "src", "domain", "paperLedger.ts")
+    if not os.path.exists(ts_path):
+        return errors
+    with open(TI_ENGINE_PATH, "r", encoding="utf-8") as f:
+        py_text = f.read()
+    with open(ts_path, "r", encoding="utf-8") as f:
+        ts_text = f.read()
+
+    pairs = [
+        ("COMMISSION_RATE_BNB", "PAPER_DEFAULT_COMMISSION_PCT"),
+        ("COMMISSION_RATE_STANDARD", "PAPER_STANDARD_COMMISSION_PCT"),
+        ("SLIPPAGE_RATE", "PAPER_DEFAULT_SLIPPAGE_PCT"),
+    ]
+    for py_name, ts_name in pairs:
+        m_py = re.search(rf"^{py_name}\s*=\s*([0-9.]+)", py_text, re.MULTILINE)
+        m_ts = re.search(rf"export\s+const\s+{ts_name}\s*=\s*([0-9.]+)", ts_text)
+        if not m_py or not m_ts:
+            errors.append(f"No se pudo verificar paridad de tarifa {py_name} ↔ {ts_name}.")
+        elif float(m_py.group(1)) != float(m_ts.group(1)):
+            errors.append(
+                f"Desfase de tarifa {py_name} ({m_py.group(1)}) != {ts_name} ({m_ts.group(1)})."
+            )
+    return errors
+
+
 def main() -> int:
     all_errors = (
         check_kotlin_python_contracts()
         + check_manifest()
         + check_gradle()
         + check_forbidden_patterns()
+        + check_fee_parity()
     )
     if all_errors:
         print("CONTRACT_CHECK_FAILED:")
         for e in all_errors:
             print(f" - {e}")
         return 1
-    print("ANDROID_CONTRACTS_OK: Kotlin↔Python, Manifest, Gradle (armeabi-v7a) y seguridad verificados.")
+    print("ANDROID_CONTRACTS_OK: Kotlin↔Python, paridad tarifas Web/TS, Manifest, Gradle (armeabi-v7a) y seguridad verificados.")
     return 0
 
 

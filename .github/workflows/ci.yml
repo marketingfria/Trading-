@@ -37,12 +37,28 @@ jobs:
       - name: Compilar aplicación frontend
         run: npm run build
 
-      - name: Comprobar manifiesto Android, ausencia de secretos y archivos .db rastreados
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Probar motor Python 3.11 y contratos Android
+        run: |
+          python3 -m unittest android/test_ti_engine.py
+          python3 android/verify_android_contracts.py
+
+      - name: Comprobar manifiesto Android, sincronía versionCode, ausencia de secretos y .db rastreados
         run: |
           test -f android-scaffold/release-manifest.json
           test -f docs/ANDROID_RELEASE_GUIDE.md
+          VC_GRADLE=$(grep -oE 'versionCode = [0-9]+' android/app/build.gradle.kts | grep -oE '[0-9]+')
+          VC_DOC=$(grep -oE 'versionCode [0-9]+' docs/ARQUITECTURA_AGENTES_Y_APP.md | head -n1 | grep -oE '[0-9]+')
+          if [ "$VC_GRADLE" != "$VC_DOC" ]; then
+            echo "ERROR: versionCode desincronizado ($VC_GRADLE != $VC_DOC)."
+            exit 1
+          fi
           if git ls-files | grep -E '\.(db|db-wal|db-shm|tibak|keystore|jks)$'; then
             echo "ERROR: No se permiten bases de datos, backups ni keystores en el repositorio."
             exit 1
           fi
-          echo "Verificación Release v1.0.0 limpia: OK"
+          echo "Verificación Release v1.0.0 (versionCode $VC_GRADLE) limpia: OK"

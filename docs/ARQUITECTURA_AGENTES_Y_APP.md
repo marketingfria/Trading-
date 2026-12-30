@@ -1,6 +1,6 @@
 # Arquitectura Oficial — Trading Inteligente (Agentes y Aplicación Completa)
 
-**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10045`)
+**Identificador:** `com.tradinginteligente.paper` · **Versión:** `1.0.0` (`versionCode 10047`)
 **Plataforma:** Android nativo (Kotlin + Chaquopy + Python 3.11 + SQLite ×3 + WorkManager), con soporte de 32 bits (`armeabi-v7a`, verificado en Infinix X6525B · Android 13) y 64 bits (`arm64-v8a`, `x86_64`).
 **Regla fundamental:** **Modo `PAPER` exclusivamente.** Sin dinero real, sin claves privadas de exchanges, sin ejecución de órdenes reales (`allowsRealOrders = false`) y sin dependencia de servidor remoto para la lógica principal.
 

@@ -28,12 +28,14 @@ class DiagnosticWorker(
             val jobId = inputData.getString(KEY_JOB_ID) ?: "job-lightweight-check"
             val kind = inputData.getString(KEY_KIND) ?: "lightweight_check"
             val pair = inputData.getString(KEY_PAIR) ?: "BTC/USDT"
-            Python.getInstance()
-                .getModule("ti_engine")
-                .callAttr("run_scheduled_job", dbDir, jobId, kind, pair, "workmanager")
+            val prefs = applicationContext.getSharedPreferences("ti_prefs", Context.MODE_PRIVATE)
+            val savedFee = if (prefs.getString("feeProfile", "bnb") == "standard") "standard" else "bnb"
+            val mod = Python.getInstance().getModule("ti_engine")
+            mod.callAttr("set_fee_profile", savedFee)
+            mod.callAttr("run_scheduled_job", dbDir, jobId, kind, pair, "workmanager")
             Result.success()
         } catch (_: Exception) {
-            Result.retry()
+            if (runAttemptCount >= 3) Result.failure() else Result.retry()
         }
     }
 

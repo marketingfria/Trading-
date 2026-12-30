@@ -138,18 +138,86 @@ export function verifyPaperSnapshot(account: PaperAccount, totals: PaperTotals) 
   };
 }
 
+export interface OpenPositionFeeAudit {
+  breakevenPrice: number | null;
+  markPrice: number | null;
+  grossUnrealizedPnl: number | null;
+  estimatedRoundTripCost: number | null;
+  netUnrealizedPnl: number | null;
+  inFeeTrap: boolean;
+}
+
+/**
+ * Audita una posición abierta frente a costes fijos de ida y vuelta (paridad con ti_engine.py).
+ * Una posición entra en "trampa de comisión" si el precio supera la entrada (bruto > 0)
+ * pero el resultado neto tras comisiones y deslizamiento sigue siendo <= 0.
+ */
+export function auditOpenPositionFees(
+  quantity: number,
+  avgEntryPrice: number,
+  markPrice: number | null | undefined,
+  commissionPct = PAPER_DEFAULT_COMMISSION_PCT,
+  slippagePct = PAPER_DEFAULT_SLIPPAGE_PCT
+): OpenPositionFeeAudit {
+  const costRate = Math.max(0, commissionPct) + Math.max(0, slippagePct);
+  const validEntry = Number.isFinite(avgEntryPrice) && avgEntryPrice > 0 && costRate < 1;
+  const breakevenPrice = validEntry ? (avgEntryPrice * (1 + costRate)) / (1 - costRate) : null;
+
+  if (
+    !Number.isFinite(quantity) ||
+    quantity <= 0 ||
+    !validEntry ||
+    typeof markPrice !== 'number' ||
+    !Number.isFinite(markPrice) ||
+    markPrice <= 0
+  ) {
+    return {
+      breakevenPrice,
+      markPrice: null,
+      grossUnrealizedPnl: null,
+      estimatedRoundTripCost: null,
+      netUnrealizedPnl: null,
+      inFeeTrap: false,
+    };
+  }
+
+  const entryCost = quantity * avgEntryPrice * costRate;
+  const exitCost = quantity * markPrice * costRate;
+  const estimatedRoundTripCost = entryCost + exitCost;
+  const grossUnrealizedPnl = (markPrice - avgEntryPrice) * quantity;
+  const netUnrealizedPnl = grossUnrealizedPnl - estimatedRoundTripCost;
+  const inFeeTrap = markPrice > avgEntryPrice && netUnrealizedPnl <= 0;
+
+  return {
+    breakevenPrice,
+    markPrice,
+    grossUnrealizedPnl,
+    estimatedRoundTripCost,
+    netUnrealizedPnl,
+    inFeeTrap,
+  };
+}
+
 export function calculatePortfolioValuation(
   availableCash: number,
   openPositions: { pair: TradingPair; quantity: number; avgEntryPrice: number }[],
-  markPrices: Partial<Record<TradingPair, number>>
+  markPrices: Partial<Record<TradingPair, number>>,
+  commissionPct = PAPER_DEFAULT_COMMISSION_PCT,
+  slippagePct = PAPER_DEFAULT_SLIPPAGE_PCT
 ): {
   assetsValue: number;
   unrealizedPnL: number;
   totalEquity: number;
   missingPrices: TradingPair[];
+  netUnrealizedPnL: number;
+  estimatedRoundTripCosts: number;
+  feeTrapCount: number;
 } {
   let assetsValue = 0;
   let unrealizedPnL = 0;
+  let netUnrealizedPnL = 0;
+  let estimatedRoundTripCosts = 0;
+  let feeTrapCount = 0;
   const missingPrices: TradingPair[] = [];
 
   for (const pos of openPositions) {
@@ -157,7 +225,17 @@ export function calculatePortfolioValuation(
     const mark = markPrices[pos.pair];
     if (typeof mark === 'number' && Number.isFinite(mark) && mark > 0) {
       assetsValue += pos.quantity * mark;
-      unrealizedPnL += (mark - pos.avgEntryPrice) * pos.quantity;
+      const audit = auditOpenPositionFees(
+        pos.quantity,
+        pos.avgEntryPrice,
+        mark,
+        commissionPct,
+        slippagePct
+      );
+      unrealizedPnL += audit.grossUnrealizedPnl ?? (mark - pos.avgEntryPrice) * pos.quantity;
+      netUnrealizedPnL += audit.netUnrealizedPnl ?? (mark - pos.avgEntryPrice) * pos.quantity;
+      estimatedRoundTripCosts += audit.estimatedRoundTripCost ?? 0;
+      if (audit.inFeeTrap) feeTrapCount += 1;
     } else {
       // Honest fallback: value at cost basis and flag missing current mark price
       assetsValue += pos.quantity * pos.avgEntryPrice;
@@ -170,5 +248,47 @@ export function calculatePortfolioValuation(
     unrealizedPnL,
     totalEquity: availableCash + assetsValue,
     missingPrices,
+    netUnrealizedPnL,
+    estimatedRoundTripCosts,
+    feeTrapCount,
+  };
+}
+
+export interface FixedCostBreakeven {
+  commissionPctPerSide: number;
+  slippagePctPerSide: number;
+  roundTripCostPct: number;
+  entryFeeUsdt: number;
+  entrySlippageUsdt: number;
+  roundTripCostUsdt: number;
+  breakevenPrice: number | null;
+  minMovePct: number;
+}
+
+export function evaluateFixedCostBreakeven(
+  refPrice: number,
+  notionalUsdt: number,
+  commissionPct = PAPER_DEFAULT_COMMISSION_PCT,
+  slippagePct = PAPER_DEFAULT_SLIPPAGE_PCT
+): FixedCostBreakeven {
+  const safeNotional = Number.isFinite(notionalUsdt) && notionalUsdt > 0 ? notionalUsdt : 0;
+  const sideCost = Math.max(0, commissionPct) + Math.max(0, slippagePct);
+  const roundTripCostPct = sideCost * 2 * 100;
+  const entryFeeUsdt = safeNotional * Math.max(0, commissionPct);
+  const entrySlippageUsdt = safeNotional * Math.max(0, slippagePct);
+  const roundTripCostUsdt = safeNotional * sideCost * 2;
+  const validPrice = Number.isFinite(refPrice) && refPrice > 0 && sideCost < 1;
+  const breakevenPrice = validPrice ? (refPrice * (1 + sideCost)) / (1 - sideCost) : null;
+  const minMovePct = validPrice && breakevenPrice !== null ? (breakevenPrice / refPrice - 1) * 100 : roundTripCostPct;
+
+  return {
+    commissionPctPerSide: commissionPct,
+    slippagePctPerSide: slippagePct,
+    roundTripCostPct,
+    entryFeeUsdt,
+    entrySlippageUsdt,
+    roundTripCostUsdt,
+    breakevenPrice,
+    minMovePct,
   };
 }

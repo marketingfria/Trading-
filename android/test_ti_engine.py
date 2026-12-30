@@ -2010,6 +2010,31 @@ class TestTiEnginePython(unittest.TestCase):
             ti_engine.run_strategy_suite_evaluation = orig_suite
             ti_engine.set_fee_profile("bnb")
 
+    def test_run_scheduled_job_prevents_concurrent_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ti_engine.initialize_and_diagnose(tmp)
+            job_key = (os.path.abspath(tmp), "job-lightweight-check")
+            with ti_engine._JOB_RUN_LOCK:
+                ti_engine._ACTIVE_JOB_KEYS.add(job_key)
+            try:
+                skipped = json.loads(
+                    ti_engine.run_scheduled_job(tmp, "job-lightweight-check", "lightweight_check", "BTC/USDT", "manual")
+                )
+                self.assertEqual(skipped["status"], "skipped")
+                self.assertIsNone(skipped["executionId"])
+                self.assertIn("solape", skipped["summary"])
+            finally:
+                with ti_engine._JOB_RUN_LOCK:
+                    ti_engine._ACTIVE_JOB_KEYS.discard(job_key)
+
+            # Once released, job executes normally and releases lock cleanly
+            ok = json.loads(
+                ti_engine.run_scheduled_job(tmp, "job-lightweight-check", "lightweight_check", "BTC/USDT", "manual")
+            )
+            self.assertEqual(ok["status"], "completed")
+            with ti_engine._JOB_RUN_LOCK:
+                self.assertNotIn(job_key, ti_engine._ACTIVE_JOB_KEYS)
+
 
 if __name__ == "__main__":
     unittest.main()
