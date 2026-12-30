@@ -81,9 +81,12 @@ export interface StrategyEvidenceDto {
     barsCount: number;
     tradesCount: number;
     winRatePct: number;
+    grossReturnPct?: number;
     netReturnPct: number;
     maxDrawdownPct: number;
     totalCostPct: number;
+    feeTrapTrades?: number;
+    flippedByFees?: boolean;
     passed: boolean;
     note: string;
     pair: TradingPair;

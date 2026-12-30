@@ -21,9 +21,12 @@ export interface StoredEvidenceRecord {
     barsCount: number;
     tradesCount: number;
     winRatePct: number;
+    grossReturnPct?: number;
     netReturnPct: number;
     maxDrawdownPct: number;
     totalCostPct: number;
+    feeTrapTrades?: number;
+    flippedByFees?: boolean;
     passed: boolean;
     note: string;
     pair: TradingPair;
@@ -194,9 +197,12 @@ export class EvidenceService {
             barsCount: s.barsCount,
             tradesCount: s.tradesCount,
             winRatePct: s.winRatePct,
+            grossReturnPct: s.grossReturnPct,
             netReturnPct: s.netReturnPct,
             maxDrawdownPct: s.maxDrawdownPct,
             totalCostPct: s.totalCostPct,
+            feeTrapTrades: s.feeTrapTrades,
+            flippedByFees: s.flippedByFees,
             passed: s.passed,
             note: s.note,
             pair: report.pair,

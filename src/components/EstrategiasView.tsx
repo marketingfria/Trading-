@@ -270,8 +270,17 @@ export function EstrategiasView() {
                     <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                       {latestBySplit.map(({ split, rec }) => (
                         <tr key={split}>
-                          <td className="py-2.5 pl-5 pr-3 font-sans font-medium text-[#0F172A]">
-                            {SPLIT_ES[split]}
+                          <td className="py-2.5 pl-5 pr-3">
+                            <div className="font-sans font-medium text-[#0F172A]">{SPLIT_ES[split]}</div>
+                            {rec && ((rec.metrics.feeTrapTrades ?? 0) > 0 || rec.metrics.flippedByFees) ? (
+                              <div className="mt-0.5 text-[10px] font-semibold text-[#B45309]">
+                                {rec.metrics.flippedByFees ? '⚠ Ganancia bruta anulada por comisiones' : null}
+                                {rec.metrics.flippedByFees && (rec.metrics.feeTrapTrades ?? 0) > 0 ? ' · ' : null}
+                                {(rec.metrics.feeTrapTrades ?? 0) > 0
+                                  ? `${rec.metrics.feeTrapTrades} trampa${rec.metrics.feeTrapTrades === 1 ? '' : 's'} de comisión`
+                                  : null}
+                              </div>
+                            ) : null}
                           </td>
                           <td className="py-2.5 px-3 text-right text-slate-600">
                             {rec ? rec.metrics.barsCount : '—'}
@@ -288,9 +297,17 @@ export function EstrategiasView() {
                                   : 'text-[#DC2626]'
                             }`}
                           >
-                            {rec
-                              ? `${rec.metrics.netReturnPct >= 0 ? '+' : ''}${rec.metrics.netReturnPct.toFixed(2)}%`
-                              : '—'}
+                            <div>
+                              {rec
+                                ? `${rec.metrics.netReturnPct >= 0 ? '+' : ''}${rec.metrics.netReturnPct.toFixed(2)}%`
+                                : '—'}
+                            </div>
+                            {rec && typeof rec.metrics.grossReturnPct === 'number' ? (
+                              <div className="text-[10px] font-normal text-slate-400">
+                                Bruto {rec.metrics.grossReturnPct >= 0 ? '+' : ''}
+                                {rec.metrics.grossReturnPct.toFixed(2)}%
+                              </div>
+                            ) : null}
                           </td>
                           <td className="py-2.5 px-3 text-right text-slate-600">
                             {rec ? `${rec.metrics.maxDrawdownPct.toFixed(2)}%` : '—'}

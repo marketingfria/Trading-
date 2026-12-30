@@ -15,9 +15,12 @@ export interface SplitBacktestMetrics {
   barsCount: number;
   tradesCount: number;
   winRatePct: number;
+  grossReturnPct: number;
   netReturnPct: number;
   maxDrawdownPct: number;
   totalCostPct: number;
+  feeTrapTrades: number;
+  flippedByFees: boolean;
   passed: boolean;
   note: string;
 }
@@ -63,9 +66,12 @@ function runSplitSimulation(
       barsCount: bars.length,
       tradesCount: 0,
       winRatePct: 0,
+      grossReturnPct: 0,
       netReturnPct: 0,
       maxDrawdownPct: 0,
       totalCostPct: 0,
+      feeTrapTrades: 0,
+      flippedByFees: false,
       passed: false,
       note: `Velas insuficientes (${bars.length} < 25) para evaluar ${split}.`,
     };
@@ -78,12 +84,15 @@ function runSplitSimulation(
   const sideCostPct = commissionPctPerSide + slippagePctPerSide;
 
   let equity = 1;
+  let grossEquity = 1;
   let peakEquity = 1;
   let maxDrawdown = 0;
   let inPos = false;
   let entryPrice = 0;
+  let rawEntryPrice = 0;
   let trades = 0;
   let wins = 0;
+  let feeTrapTrades = 0;
   let totalCostPct = 0;
 
   for (let i = 26; i < bars.length; i += 1) {
@@ -107,15 +116,19 @@ function runSplitSimulation(
 
     if (!inPos && buySignal) {
       inPos = true;
+      rawEntryPrice = close;
       entryPrice = close * (1 + sideCostPct);
       totalCostPct += sideCostPct * 100;
     } else if (inPos && sellSignal) {
       const exitPrice = close * (1 - sideCostPct);
       totalCostPct += sideCostPct * 100;
+      const grossRet = (close - rawEntryPrice) / rawEntryPrice;
       const tradeRet = (exitPrice - entryPrice) / entryPrice;
+      grossEquity *= 1 + grossRet;
       equity *= 1 + tradeRet;
       trades += 1;
       if (tradeRet > 0) wins += 1;
+      if (grossRet > 1e-9 && tradeRet <= 0) feeTrapTrades += 1;
       inPos = false;
     }
 
@@ -129,17 +142,23 @@ function runSplitSimulation(
 
   // Close open simulated position cleanly at end of split to avoid hidden PnL
   if (inPos && entryPrice > 0) {
-    const exitPrice = closes[closes.length - 1] * (1 - sideCostPct);
+    const lastClose = closes[closes.length - 1];
+    const exitPrice = lastClose * (1 - sideCostPct);
     totalCostPct += sideCostPct * 100;
+    const grossRet = (lastClose - rawEntryPrice) / rawEntryPrice;
     const tradeRet = (exitPrice - entryPrice) / entryPrice;
+    grossEquity *= 1 + grossRet;
     equity *= 1 + tradeRet;
     trades += 1;
     if (tradeRet > 0) wins += 1;
+    if (grossRet > 1e-9 && tradeRet <= 0) feeTrapTrades += 1;
   }
 
+  const grossReturnPct = (grossEquity - 1) * 100;
   const netReturnPct = (equity - 1) * 100;
   const maxDrawdownPct = maxDrawdown * 100;
   const winRatePct = trades > 0 ? (wins / trades) * 100 : 0;
+  const flippedByFees = grossReturnPct > 1e-9 && netReturnPct <= 0;
   const passed = trades >= 1 && netReturnPct > 0 && maxDrawdownPct <= 15;
 
   const note =
@@ -147,18 +166,23 @@ function runSplitSimulation(
       ? 'Sin operaciones que cumplieran la regla en esta partición.'
       : passed
         ? 'Partición superada con retorno neto positivo y caída acotada.'
-        : netReturnPct <= 0
-          ? 'Retorno neto no positivo tras descontar comisiones y deslizamiento.'
-          : 'Caída máxima (drawdown) superior al límite del 15%.';
+        : flippedByFees
+          ? 'Ganancia bruta anulada por comisiones y deslizamiento.'
+          : netReturnPct <= 0
+            ? 'Retorno neto no positivo tras descontar comisiones y deslizamiento.'
+            : 'Caída máxima (drawdown) superior al límite del 15%.';
 
   return {
     split,
     barsCount: bars.length,
     tradesCount: trades,
     winRatePct,
+    grossReturnPct,
     netReturnPct,
     maxDrawdownPct,
     totalCostPct,
+    feeTrapTrades,
+    flippedByFees,
     passed,
     note,
   };

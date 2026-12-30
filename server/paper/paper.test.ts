@@ -8,6 +8,7 @@ import { PaperService } from './paperService';
 import { EvidenceService } from '../evidence/evidenceService';
 import {
   DEFAULT_RISK_PARAMETERS,
+  DEFAULT_STRATEGIES,
   PAPER_DEFAULT_COMMISSION_PCT,
   PAPER_DEFAULT_SLIPPAGE_PCT,
   PAPER_STANDARD_COMMISSION_PCT,
@@ -15,6 +16,7 @@ import {
   calculatePortfolioValuation,
   calculateSimulatedFill,
   evaluateFixedCostBreakeven,
+  evaluateStrategyWithHoldout,
   type Candle,
 } from '../../src/domain';
 
@@ -201,4 +203,35 @@ test('F5.5 Detección de trampa de comisión en posiciones abiertas (paridad con
   );
   assert.deepEqual(valMissing.missingPrices, ['ETH/USDT']);
   assert.equal(valMissing.feeTrapCount, 0);
+});
+
+test('F5.6 Backtest IS/OOS/Holdout detecta feeTrapTrades y flippedByFees (paridad con ti_evaluation.py)', () => {
+  const trendStrategy = DEFAULT_STRATEGIES.find((s) => s.id === 'mtf-trend-pullback')!;
+
+  // Tendencia muy suave con ruido leve: mantiene EMA12>EMA26 y RSI en [48..72],
+  // dejando ganancia bruta positiva (< 0.25% ida/vuelta BNB) -> flippedByFees y feeTrapTrades detectados.
+  const microUp = makeCandles(240, (i) => {
+    const base = 50000;
+    const wave = (i % 3 === 0 ? -10 : 5);
+    return base + i * 0.4 + wave;
+  });
+
+  const microReport = evaluateStrategyWithHoldout(trendStrategy, microUp);
+  const microIs = microReport.splits.find((s) => s.split === 'in_sample')!;
+  assert.ok(microIs.tradesCount >= 1);
+  assert.ok(microIs.grossReturnPct > 0);
+  assert.ok(microIs.netReturnPct <= 0);
+  assert.equal(microIs.flippedByFees, true);
+  assert.ok(microIs.feeTrapTrades >= 1);
+  assert.match(microIs.note, /anulada por comisiones/);
+
+  // Tendencia fuerte alcista con oscilación ±400 (+980/-620 -> RSI ~61, dentro de [48..72]): bruto y neto positivos
+  const bull = makeCandles(240, (i) => 50000 + i * 180 + (i % 2 === 0 ? -400 : 400));
+  const bullReport = evaluateStrategyWithHoldout(trendStrategy, bull);
+  const bullIs = bullReport.splits.find((s) => s.split === 'in_sample')!;
+  assert.ok(bullIs.tradesCount >= 1);
+  assert.ok(bullIs.grossReturnPct > bullIs.netReturnPct);
+  assert.ok(bullIs.netReturnPct > 0);
+  assert.equal(bullIs.flippedByFees, false);
+  assert.equal(bullIs.feeTrapTrades, 0);
 });
