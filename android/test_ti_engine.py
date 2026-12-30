@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "app", "src", "main", "python"))
 import ti_engine  # noqa: E402
+import ti_evaluation  # noqa: E402
 import ti_indicators  # noqa: E402
 
 
@@ -1864,6 +1865,149 @@ class TestTiEnginePython(unittest.TestCase):
                 self.assertGreater(snap_ok["netUnrealizedPnl"], 0.0)
                 self.assertFalse(snap_ok["positions"][0]["inFeeTrap"])
         finally:
+            ti_engine.set_fee_profile("bnb")
+
+    def test_evaluation_split_metrics_detects_fee_trap_trades_and_flip(self):
+        # 2 trades: first is +0.15% gross killed by 0.25% BNB cost (-0.10% net); second is +0.10% gross (-0.15% net)
+        m_trap = ti_evaluation._compute_split_metrics(
+            candle_count=100,
+            trade_returns_gross=[0.0015, 0.0010],
+            trade_returns_net=[-0.0010, -0.0015],
+            equity=0.9990 * 0.9985,
+            max_dd=0.0025,
+            buy_hold_pct=0.2,
+        )
+        self.assertEqual(m_trap["feeTrapTrades"], 2)
+        self.assertTrue(m_trap["flippedByFees"])
+        self.assertGreater(m_trap["grossReturnPct"], 0.0)
+        self.assertLess(m_trap["netReturnPct"], 0.0)
+
+        # Healthy trades clearing fees -> 0 fee-trap trades and not flipped
+        m_ok = ti_evaluation._compute_split_metrics(
+            candle_count=100,
+            trade_returns_gross=[0.02, -0.005],
+            trade_returns_net=[0.0175, -0.0075],
+            equity=1.0175 * 0.9925,
+            max_dd=0.0075,
+            buy_hold_pct=0.5,
+        )
+        self.assertEqual(m_ok["feeTrapTrades"], 0)
+        self.assertFalse(m_ok["flippedByFees"])
+
+        # Empty metrics keep defaults cleanly
+        m_empty = ti_evaluation._empty_split_metrics(50)
+        self.assertEqual(m_empty["feeTrapTrades"], 0)
+        self.assertFalse(m_empty["flippedByFees"])
+
+    def test_diagnostic_and_multipair_propagate_fee_trap_counts(self):
+        orig_suite = ti_engine.run_strategy_suite_evaluation
+
+        def _fake_suite(base_dir, pair, interval="1h"):
+            oos = {
+                "trades": 3,
+                "grossReturnPct": 0.4,
+                "netReturnPct": -0.35,
+                "totalCostPct": 0.75,
+                "feeTrapTrades": 2 if pair == "BTC/USDT" else 1,
+                "flippedByFees": True,
+                "buyHoldReturnPct": 0.1,
+                "alphaVsHoldPct": -0.45,
+                "profitFactor": 0.5,
+                "maxDrawdownPct": 0.6,
+            }
+            return json.dumps(
+                {
+                    "available": True,
+                    "closedCount": 500,
+                    "gaps": 0,
+                    "suite": {
+                        "strategies": [
+                            {
+                                "strategyId": "ema-cross-9-21",
+                                "name": "EMA 9/21",
+                                "verdict": "RECHAZADA",
+                                "splits": {"in_sample": oos, "out_of_sample": oos, "holdout": oos},
+                            }
+                        ]
+                    },
+                }
+            )
+
+        try:
+            ti_engine.set_fee_profile("bnb")
+            ti_engine.run_strategy_suite_evaluation = _fake_suite
+            with tempfile.TemporaryDirectory() as tmp:
+                ti_engine.initialize_and_diagnose(tmp)
+                res = json.loads(ti_engine.run_multipair_walk_forward_suite(tmp, "1h"))
+                by_pair = {p["pair"]: p for p in res["pairs"]}
+                self.assertEqual(by_pair["BTC/USDT"]["oosFeeTrapTrades"], 2)
+                self.assertEqual(by_pair["ETH/USDT"]["oosFeeTrapTrades"], 1)
+                self.assertTrue(by_pair["BTC/USDT"]["oosFlippedByFees"])
+
+                # Persist an evidence record containing feeTrapTrades and verify diagnostic export includes warning
+                eval_payload = {
+                    "strategyId": "ema-cross-9-21",
+                    "strategyVersion": "1.0.0",
+                    "strategyName": "EMA 9/21",
+                    "strategyStatus": "disabled",
+                    "verdict": "RECHAZADA",
+                    "passedGate": False,
+                    "reasons": ["Costes superan ganancia bruta en IS"],
+                    "roundTripCostPct": 0.25,
+                    "splits": {
+                        "in_sample": {
+                            "trades": 2,
+                            "grossReturnPct": 0.3,
+                            "netReturnPct": -0.2,
+                            "totalCostPct": 0.5,
+                            "feeTrapTrades": 1,
+                            "flippedByFees": True,
+                            "buyHoldReturnPct": 0.1,
+                            "alphaVsHoldPct": -0.3,
+                            "profitFactor": 0.4,
+                            "maxDrawdownPct": 0.2,
+                            "expectancyPct": -0.1,
+                            "maxConsecutiveLosses": 2,
+                            "sharpeLike": -1.0,
+                        },
+                        "out_of_sample": {
+                            "trades": 2,
+                            "grossReturnPct": 1.2,
+                            "netReturnPct": 0.7,
+                            "totalCostPct": 0.5,
+                            "feeTrapTrades": 1,
+                            "flippedByFees": False,
+                            "buyHoldReturnPct": 0.5,
+                            "alphaVsHoldPct": 0.2,
+                            "profitFactor": 1.5,
+                            "maxDrawdownPct": 0.3,
+                            "expectancyPct": 0.35,
+                            "maxConsecutiveLosses": 1,
+                            "sharpeLike": 1.1,
+                        },
+                        "holdout": {
+                            "trades": 1,
+                            "grossReturnPct": 0.5,
+                            "netReturnPct": 0.25,
+                            "totalCostPct": 0.25,
+                            "feeTrapTrades": 0,
+                            "flippedByFees": False,
+                            "buyHoldReturnPct": 0.2,
+                            "alphaVsHoldPct": 0.05,
+                            "profitFactor": 99.0,
+                            "maxDrawdownPct": 0.0,
+                            "expectancyPct": 0.25,
+                            "maxConsecutiveLosses": 0,
+                            "sharpeLike": 0.0,
+                        },
+                    },
+                }
+                ti_engine.persist_walk_forward_evidence(tmp, "BTC/USDT", "1h", eval_payload)
+                diag = ti_engine.build_diagnostic_export(tmp, "BTC/USDT")
+                self.assertIn("[⚠ COMISIÓN bruto 0.3%]", diag)
+                self.assertIn("trampas com. 1", diag)
+        finally:
+            ti_engine.run_strategy_suite_evaluation = orig_suite
             ti_engine.set_fee_profile("bnb")
 
 

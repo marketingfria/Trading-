@@ -1822,8 +1822,15 @@ class MainActivity : AppCompatActivity() {
                 listOf("in_sample" to "IS", "out_of_sample" to "OOS", "holdout" to "HO").forEach { (key, label) ->
                     if (splits.has(key)) {
                         val s = splits.getJSONObject(key)
+                        val trapN = s.optInt("feeTrapTrades", 0)
+                        val flipped = s.optBoolean("flippedByFees", false)
+                        val costTag = when {
+                            flipped -> " · ⚠ COMISIÓN (bruto ${s.optDouble("grossReturnPct", 0.0)}%)"
+                            trapN > 0 -> " · ⚠ $trapN trampa(s) com."
+                            else -> ""
+                        }
                         lines.append(
-                            "• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}% (BH ${s.optDouble("buyHoldReturnPct", 0.0)}% · α ${s.optDouble("alphaVsHoldPct", 0.0)}%) · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}% · racha ${s.optInt("maxConsecutiveLosses", 0)}\n"
+                            "• $label: ${s.optInt("trades")} ops · neto ${s.optDouble("netReturnPct")}%$costTag (BH ${s.optDouble("buyHoldReturnPct", 0.0)}% · α ${s.optDouble("alphaVsHoldPct", 0.0)}%) · PF ${s.optDouble("profitFactor")} · DD ${s.optDouble("maxDrawdownPct")}% · racha ${s.optInt("maxConsecutiveLosses", 0)}\n"
                         )
                     }
                 }
@@ -2169,9 +2176,11 @@ class MainActivity : AppCompatActivity() {
                             lines.append("${i + 1}. ${p.optString("pair")}: ERROR (${p.optString("error")})\n")
                         } else {
                             val flipNote = if (p.optBoolean("oosFlippedByFees", false)) " · ⚠ COMISIONES" else ""
+                            val trapCount = p.optInt("oosFeeTrapTrades", 0)
+                            val trapSuffix = if (trapCount > 0) " · ⚠ $trapCount trampa(s)" else ""
                             lines.append(
                                 "${i + 1}. ${p.optString("pair")} · ${p.optString("bestStrategyId")} · ${p.optString("verdict")}$flipNote\n" +
-                                    "   OOS neto ${p.optDouble("oosNetPct")}% (bruto ${p.optDouble("oosGrossPct")}% · costes ${p.optDouble("oosTotalCostPct")}%)\n" +
+                                    "   OOS neto ${p.optDouble("oosNetPct")}% (bruto ${p.optDouble("oosGrossPct")}% · costes ${p.optDouble("oosTotalCostPct")}%$trapSuffix)\n" +
                                     "   BH ${p.optDouble("oosBuyHoldPct")}% · α ${p.optDouble("oosAlphaPct")}% · PF ${p.optDouble("oosProfitFactor")} · DD ${p.optDouble("oosDrawdownPct")}%\n"
                             )
                         }

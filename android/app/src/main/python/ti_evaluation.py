@@ -101,6 +101,8 @@ def _empty_split_metrics(candle_count: int) -> dict[str, Any]:
         "grossReturnPct": 0.0,
         "netReturnPct": 0.0,
         "totalCostPct": 0.0,
+        "feeTrapTrades": 0,
+        "flippedByFees": False,
         "profitFactor": 0.0,
         "maxDrawdownPct": 0.0,
         "expectancyPct": 0.0,
@@ -163,6 +165,10 @@ def _compute_split_metrics(
     net_pct = (equity - 1.0) * 100.0
     gross_pct = (gross_equity - 1.0) * 100.0
     expectancy = mean_r * 100.0
+    fee_trap_trades = sum(
+        1 for g, n in zip(trade_returns_gross, trade_returns_net) if g > 1e-9 and n <= 0.0
+    )
+    flipped_by_fees = (gross_pct > 1e-9) and (net_pct <= 0.0)
 
     return {
         "candleCount": candle_count,
@@ -172,6 +178,8 @@ def _compute_split_metrics(
         "grossReturnPct": round(gross_pct, 3),
         "netReturnPct": round(net_pct, 3),
         "totalCostPct": round(gross_pct - net_pct, 3),
+        "feeTrapTrades": fee_trap_trades,
+        "flippedByFees": flipped_by_fees,
         "profitFactor": pf_val,
         "maxDrawdownPct": round(max_dd * 100.0, 3),
         "expectancyPct": round(expectancy, 3),
